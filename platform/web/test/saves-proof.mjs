@@ -481,7 +481,7 @@ scenario('frame.html: the frame asks the host by postMessage; the host keeps the
     const host = {
       console, URLSearchParams, URL, btoa, Uint8Array, String, Math, RegExp, setTimeout, localStorage,
       location: { search: '?cart=test/savetest.p8', href: 'http://localhost:8000/frame.html', origin: 'http://localhost:8000' },
-      document: { getElementById: el, querySelectorAll: () => [] },
+      document: { getElementById: el, querySelectorAll: () => [], addEventListener: () => {} },
       addEventListener: (type, fn) => type === 'message' && hostListeners.push(fn),
       fetch: async (url) => {
         const file = url.startsWith('test/') ? path.join(root, 'test/carts', url.slice(5)) : ['runtime.js', 'saves.js'].includes(url) ? path.join(web, url) : path.join(web, 'dist', url);
