@@ -39,10 +39,13 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fresh AudioWorkletGlobalScope: registerProcessor, AudioWorkletProcessor
 // (its port from the node being made), sampleRate, currentFrame/currentTime.
-function workletScope(sampleRate) {
+// clock: 'ms' (Date.now() to the millisecond), 'coarse' (to 100 ms), 'none' (no Date)
+function workletScope(sampleRate, clock = 'ms') {
   // Date.now(): the audio thread's wall clock, the test's (wall, in ms)
   const scope = { console, sampleRate, currentFrame: 0, currentTime: 0, processors: {}, wall: 0 };
-  scope.Date = { now: () => Math.floor(scope.wall) };
+  if (clock === 'ms') scope.Date = { now: () => Math.floor(scope.wall) };
+  else if (clock === 'coarse') scope.Date = { now: () => Math.floor(scope.wall / 100) * 100 };
+  else scope.Date = undefined;
   vm.createContext(scope);
   vm.runInContext(
     `globalThis.AudioWorkletProcessor = class AudioWorkletProcessor { constructor() { this.port = globalThis.__port; } };
@@ -98,7 +101,7 @@ function makeAudio(opts) {
         async addModule(url) {
           await tick();
           if (opts.refuseBlob && url.startsWith('blob:')) throw new Error('refused (test)');
-          audio.scope = workletScope(sampleRate);
+          audio.scope = workletScope(sampleRate, opts.clock);
           runModule(audio.scope, url, audio.blobs);
           audio.moduleUrl = url.slice(0, 5);
         },
@@ -136,7 +139,14 @@ function makeAudio(opts) {
       const toMain = (audio.toMain = []);
       const toWorklet = (audio.toWorklet = []);
       const scope = audio.scope;
-      const wport = { onmessage: null, postMessage: (msg) => toMain.push(structuredClone(msg)) };
+      audio.reports = [];
+      const wport = {
+        onmessage: null,
+        postMessage: (msg) => {
+          audio.reports.push(msg);
+          toMain.push(structuredClone(msg));
+        },
+      };
       audio.scope.__port = wport;
       audio.proc = new cls();
       audio.wport = wport;
@@ -283,20 +293,24 @@ async function makePage(opts = {}) {
     // The audio thread runs on its own: it renders as its clock passes, in
     // steps of 2 ms of page time, whatever the main thread does; the main
     // thread hears its reports when it is free, at the end.
-    advance(ms) {
+    advance(ms, hear = true) {
       const end = clock.t + ms;
       while (clock.t < end) {
         clock.t = Math.min(end, clock.t + 2);
         if (audio) audio.renderTo(page.audioTime(), clock.t);
       }
-      if (audio && audio.proc) audio.deliverToMain();
+      if (hear && audio && audio.proc) audio.deliverToMain();
     },
-    // one animation frame, `ms` after the last: the audio plays up to it, then the frame runs
+    // one animation frame, `ms` after the last: the audio plays up to it, then
+    // the frame runs. The reports are heard before the frame's callbacks, or
+    // after them (opts.hearAfterFrame: as Chrome runs an overdue animation
+    // frame before the tasks queued during a stall).
     frame(ms) {
-      page.advance(ms);
+      page.advance(ms, !opts.hearAfterFrame);
       const q = rafQueue;
       rafQueue = [];
       for (const fn of q) fn(clock.t);
+      if (opts.hearAfterFrame && audio && audio.proc) audio.deliverToMain();
     },
     run(seconds, hz = 60, each) {
       const n = Math.round(seconds * hz);
@@ -788,24 +802,28 @@ scenario("offscreen (hidden 'offscreen'): idle as hidden; back in view, one refi
 // Telling a dry apart: the lead's Chrome had 44100 Hz, bursts of ~23 ms, a 100 ms target.
 const fmt = (e) => JSON.stringify(e, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toFixed(1)) : v));
 
-scenario('diagnosis: a main-thread stall (one 150 ms frame) empties a 100 ms queue; dryEvents says the page stalled', async (check) => {
-  const page = await makePage({ audio: { sampleRate: 44100, burst: 1024 } });
-  await page.gesture();
-  page.run(5);
-  check(page.stats.dry === 0 && page.stats.dryEvents.length === 0, 'no dry before, no events');
-  page.frame(90); // 90 ms: covered
-  page.run(1);
-  check(page.stats.dry === 0, `one 90 ms frame: dry ${page.stats.dry}`);
-  page.frame(150);
-  page.run(1);
-  const s = page.stats;
-  const e = s.dryEvents[0];
-  console.log('      event: ' + fmt(e));
-  check(s.dry === 1 && s.dryEvents.length === 1, `dry ${s.dry}, ${s.dryEvents.length} event`);
-  check(e.maxFrameGapMs >= 149 && e.lastPostAgoMs >= e.targetMs - e.burstMs - 20 && e.worklet.runMs <= 30 && e.worklet.lateMax1sMs <= 5 && e.mode === 'output',
-    `the page stalled: frame gap ${e.maxFrameGapMs.toFixed(1)} ms, last post ${e.lastPostAgoMs.toFixed(1)} ms before, the audio thread on time (run ${e.worklet.runMs.toFixed(1)} ms, late ${e.worklet.lateMax1sMs} ms)`);
-  check(e.lastPostQueueMs >= 95, `our estimate at the last post was right: ${e.lastPostQueueMs.toFixed(1)} ms`);
-});
+for (const hearAfterFrame of [false, true]) {
+  scenario(`diagnosis: a main-thread stall (one 150 ms frame) empties a 100 ms queue; dryEvents says the page stalled (reports heard ${hearAfterFrame ? 'after' : 'before'} the next frame's callbacks)`, async (check) => {
+    const page = await makePage({ audio: { sampleRate: 44100, burst: 1024 }, hearAfterFrame });
+    await page.gesture();
+    page.run(5);
+    check(page.stats.dry === 0 && page.stats.dryEvents.length === 0, 'no dry before, no events');
+    page.frame(90); // 90 ms: covered
+    page.run(1);
+    check(page.stats.dry === 0, `one 90 ms frame: dry ${page.stats.dry}`);
+    page.frame(150);
+    page.run(1);
+    const s = page.stats;
+    const e = s.dryEvents[0];
+    console.log('      event: ' + fmt(e));
+    check(s.dry === 1 && s.dryEvents.length === 1, `dry ${s.dry}, ${s.dryEvents.length} event`);
+    check(e.worklet.sinceFedMs >= e.targetMs - e.burstMs - 20, `the primary signal: no samples for ${e.worklet.sinceFedMs.toFixed(1)} ms when it ran dry`);
+    check(e.maxFrameGapMs >= 149 && e.lastPostAgoMs >= e.targetMs - e.burstMs - 20 && e.worklet.runMs <= 30 && e.worklet.lateMax1sMs <= 5 && e.mode === 'output',
+      `the page stalled: frame gap ${e.maxFrameGapMs.toFixed(1)} ms, the last post before the dry ${e.lastPostAgoMs.toFixed(1)} ms before it, the audio thread on time (run ${e.worklet.runMs.toFixed(1)} ms, late ${e.worklet.lateMax1sMs} ms)`);
+    check(e.lastPostQueueMs >= 95, `our estimate at that post was right: ${e.lastPostQueueMs.toFixed(1)} ms`);
+    check(!('sinceStepMs' in e), 'no sinceStepMs (it said when the report was heard, not the dry)');
+  });
+}
 
 scenario('diagnosis: a late audio callback (120 ms) catching up empties it; dryEvents says the audio thread; the burst learned, a second one is covered', async (check) => {
   const page = await makePage({ audio: { sampleRate: 44100, burst: 1024 } });
@@ -829,6 +847,47 @@ scenario('diagnosis: a late audio callback (120 ms) catching up empties it; dryE
   page.run(1);
   s = page.stats;
   check(s.dry === 1, `the same hiccup 4 s later: dry ${s.dry} (target then ${s.targetMs.toFixed(1)} ms)`);
+  page.run(3);
+  page.frame(600); // a page stall, 4 s after the last hiccup
+  page.run(1);
+  s = page.stats;
+  const e2 = s.dryEvents[1];
+  check(s.dry === 2 && e2.worklet.lateMax1sMs < 10 && e2.worklet.runMax1sMs < 30, `a page stall 4 s later: its event's late ${e2.worklet.lateMax1sMs.toFixed(1)} ms, longest run ${e2.worklet.runMax1sMs.toFixed(1)} ms (the hiccup is out of the 1-2 s buckets)`);
+  const withInfo = page.audio.reports.filter((r) => r.dryInfo).length;
+  check(withInfo === s.dry, `dryInfo sent on ${withInfo} of ${page.audio.reports.length} reports: only those of a dry`);
+});
+
+for (const clock of ['none', 'coarse']) {
+  scenario(`diagnosis: the worklet without a 1 ms clock (${clock === 'none' ? 'no Date' : 'Date.now() to 100 ms'}): runMs, runMax1sMs, lateMax1sMs null, the rest there`, async (check) => {
+    const page = await makePage({ audio: { sampleRate: 44100, burst: 1024, clock } });
+    await page.gesture();
+    page.run(5);
+    page.audio.frozen = true;
+    page.run(0.12);
+    page.audio.frozen = false;
+    page.run(1);
+    const e = page.stats.dryEvents[0];
+    console.log('      event: ' + fmt(e));
+    check(page.stats.dry === 1 && e.worklet.runMs === null && e.worklet.runMax1sMs === null && e.worklet.lateMax1sMs === null && e.worklet.sinceFedMs > 0 && e.maxFrameGapMs < 20,
+      `dry ${page.stats.dry}: run ${e.worklet.runMs}, late ${e.worklet.lateMax1sMs}; sinceFed ${e.worklet.sinceFedMs.toFixed(1)} ms, frame gap ${e.maxFrameGapMs.toFixed(1)} ms`);
+  });
+}
+
+scenario('diagnosis: hidden just after a dry, back 5 s later: its frame gap from the frames before (not 0)', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 44100, burst: 1024 } });
+  await page.gesture();
+  page.run(3);
+  page.frame(300);
+  page.frame(1000 / 60); // the report heard
+  check(page.stats.dryEvents.length === 1 && page.stats.dryEvents[0].maxFrameGapMs === null, 'heard; its gap not yet filled (200 ms after)');
+  page.context.document.hidden = true;
+  page.fire('doc:', 'visibilitychange');
+  page.advance(5000);
+  page.context.document.hidden = false;
+  page.fire('doc:', 'visibilitychange');
+  page.run(1);
+  const e = page.stats.dryEvents[0];
+  check(e.maxFrameGapMs >= 299, `filled at the hide: ${e.maxFrameGapMs}`);
 });
 
 scenario('diagnosis: dryEvents keeps the last 8', async (check) => {
