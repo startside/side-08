@@ -15,27 +15,33 @@
 //   Module.side08Cart  ours: a URL (string) of a .p8.png, .p8 or 32,768-byte
 //                      ROM, fetched; or the file's bytes (Uint8Array,
 //                      ArrayBuffer or an array of numbers).
-//   _cartdat           the official export's: the ROM as an array of bytes, with
-//                      _cartname. Longer than 32,768 bytes: the first 32,768 are
-//                      the ROM.
-// None: the runtime waits; side08Runtime.load(urlOrBytes) starts a cart later
-// (the shell's file picker uses it). The core keeps the bytes for reset.
+//   _cartdat           the official export's: the ROM as bytes (an array of
+//                      numbers, a Uint8Array or an ArrayBuffer), with _cartname.
+//                      Longer than 32,768 bytes: the first 32,768 are the ROM.
+// None: the runtime runs without a cart; side08Runtime.load(urlOrBytes) starts
+// one later (the shell's file picker uses it). A first cart that fails (not
+// found, not a cart, _cartdat not bytes) is said in pico8_state.system_messages
+// and the runtime runs without a cart, ready for load(). The core keeps the
+// bytes for reset.
 //
 // --- What the page sets (page -> runtime), all optional -----------------------
 //   Module.canvas         where the frame is drawn: 128x128, scaled by the page's
 //                         CSS (made crisp with image-rendering: pixelated unless
 //                         the page set its own). Default: the first <canvas>.
+//                         May be replaced at any time.
 //   Module.print/printErr the core's text (printh, a cart's error); console else.
+//                         Called between steps, never inside a side08_* call.
 //   pico8_buttons[0]      player 0's held bits (0x1 left, 0x2 right, 0x4 up,
 //                         0x8 down, 0x10 O, 0x20 X, 0x40 menu), ORed with the
-//                         keyboard's, read before every step. Players 1-7 are
-//                         kept but not used (the core has one player).
+//                         keyboard's and the first gamepad's, read before every
+//                         step. Players 1-7 are kept but not used (one player).
 //   pico8_mouse           [x, y, buttons], 0-127 screen pixels. The runtime
 //                         writes the mouse over the canvas there; a page may
 //                         write it too. Read before every step.
-//   pico8_gpio[128]       the cart's pins, both ways: a pin the page changed
-//                         since the last step goes to the cart before the next
-//                         step; after each step all 128 come back from the cart.
+//   pico8_gpio[128]       the cart's pins, both ways: a pin the page set (before
+//                         runtime.js too) or changed since the last step goes to
+//                         the cart before the next step; after each step all 128
+//                         come back from the cart.
 //   pico8_audio_context   left to the sound (audio.js, phase 3).
 //
 // --- What the runtime gives (runtime -> page) ----------------------------------
@@ -45,9 +51,11 @@
 //                         2), require_page_navigate_confirmation (0),
 //                         shutdown_requested (0/1: extcmd("shutdown")),
 //                         system_messages (strings appended: a cart's error, a
-//                         shutdown; the page may empty it), and ours:
+//                         shutdown, a cart that didn't load, a failed step or
+//                         hook; the page may empty it), and ours:
 //                         side08_start_screen (0, 1 error, 2 shutdown: api.h's
 //                         side08_start_screen()), side08_error (the message).
+//   pico8_gamepads.count  gamepads connected (the runtime polls them).
 //   Module.pico8Reset()            restart the cart from its kept bytes
 //   Module.pico8SetPaused(p)       open (truthy) or close the pause menu
 //   Module.pico8TogglePaused()
@@ -55,44 +63,73 @@
 //   Module.pico8ToggleControlMenu(), pico8DragOver(), pico8DragStop(): no-ops
 //   (also as plain globals of the same names, for pages that call them so)
 //
-// --- The keyboard (on the document) ----------------------------------------------
+// --- The keyboard (on the document) and gamepads --------------------------------
 //   arrows; Z, C, N = O; X, V, M = X; Enter, P = the menu (pause). By position
 //   (KeyboardEvent.code), so the keys sit where they do on a QWERTY board.
-//   These are always taken (default prevented). In devkit mode (the cart poked
-//   0x5f2d bit 0) every key typed also goes to the cart (stat(30)/stat(31)):
-//   the character, Enter "\r", Backspace "\b", Tab "\t"; then those keys are
-//   taken too. Keys with Ctrl/Cmd/Alt, and keys typed into a form field, are
-//   never touched.
+//   In devkit mode (the cart poked 0x5f2d bit 0) every key typed also goes to
+//   the cart (stat(30)/stat(31)): the character, Enter "\r", Backspace "\b",
+//   Tab "\t". Only keys aimed at the page itself are taken (default prevented):
+//   their target is the body, the document or the canvas. A key on a button, a
+//   link, a form field or anything else focused is left alone, and so is any
+//   key with Ctrl/Cmd/Alt. Keys are released when the window loses focus or
+//   the page is hidden.
+//   Gamepads (the first connected, standard mapping): d-pad or left stick,
+//   A/Y = O, B/X = X, Start = menu.
 //
 // --- The loop -------------------------------------------------------------------
 //   requestAnimationFrame drives it; performance.now() decides the steps: 60 a
 //   second, by an accumulator, whatever the display's rate. At most
-//   MAX_STEPS_PER_FRAME (8, 133 ms) per animation frame: after a stall (a hidden
-//   tab, a debugger) the time past that is dropped, the cart doesn't race. A
+//   MAX_STEPS_PER_FRAME (8, 133 ms) per animation frame: after a stall (a
+//   debugger, a slow frame) the time past that is dropped, the cart doesn't
+//   race; after the page was hidden, the hidden time is dropped (no burst). A
 //   step is taken once the accumulator is within STEP_SLACK_MS (2 ms) of a full
 //   step, so a 60 Hz display with jitter gets one step a frame, not 0 and 2;
 //   the long-run rate stays exactly 60.
 //   Drawing: once per animation frame, only when a step in it drew
 //   (side08_frame_drawn()) or the runtime changed the screen itself (a load, a
 //   reset, the pause set from the page).
+//   A step that throws (a wasm trap) stops the stepping, says so in
+//   system_messages; load() and pico8Reset() start it again.
 //
 // --- Hooks (for audio.js, saves.js: they add their own file, no edit here) ----
-//   window.side08Hooks = { beforeFirstStep: [], afterStep: [], hidden: [], sound: [] }
+//   window.side08Hooks = { beforeFirstStep: [], afterStep: [], hidden: [], sound: [], load: [] }
 //   made by whichever script runs first; push functions into the arrays:
-//     beforeFirstStep(rt)    once, after the cart loaded, before the first step;
-//                            may return a promise: all are awaited (saves.js:
-//                            the saves before the cart's cartdata()).
-//     afterStep(rt, result)  after every side08_step() that was called, with its
-//                            result (1, 2, 0, -1: api.h).
+//     beforeFirstStep(rt)    once, after the first cart loaded (or failed to),
+//                            before the first step; may return a promise: all
+//                            are awaited (saves.js: the saves before the cart's
+//                            cartdata()). A hook that throws or rejects is said
+//                            in system_messages and doesn't block the cart.
+//                            The runtime calls them once the document has
+//                            loaded (DOMContentLoaded), so a script in the
+//                            page's HTML may come before or after runtime.js; a
+//                            script added later by code must run before
+//                            runtime.js. One pushed after they were called is
+//                            never called (a warning on the console says so).
+//     afterStep(rt, result, info)  after every side08_step() that was called,
+//                            with its result (1, 2, 0, -1: api.h) and info:
+//                              time     the step's time on performance.now()'s
+//                                       clock: when it was due (the steps of one
+//                                       animation frame are 1000/60 ms apart,
+//                                       the last at about the frame's time);
+//                              dropped  ms of clock the runtime dropped just
+//                                       before this step (the catch-up cap, a
+//                                       hidden page), 0 almost always.
 //     hidden(rt, reason)     the page is being hidden: reason 'visibilitychange'
 //                            (document.hidden became true) or 'pagehide'.
 //     sound(rt, volume)      pico8ToggleSound(): the new pico8_state.sound_volume.
-//   Hooks pushed after the runtime started are called too (read at each call).
-//   A hook that throws is reported on the console; the loop goes on.
+//     load(rt, reason)       a cart (re)started: 'load' (the first cart or
+//                            load()), 'reset' (pico8Reset()), 'cart' (the core
+//                            restarted or changed carts within a step: a cart's
+//                            reset, the pause menu's "reset cart", an error or
+//                            shutdown sending it to its start screen).
+//   Except beforeFirstStep, hooks pushed later are called too (the arrays are
+//   read at each call). A hook that throws is reported on the console; the
+//   loop goes on.
 //   rt is window.side08Runtime: { module (the side08.js instance, Module._side08_*),
-//   ready (a promise, the module and the first cart started), load(urlOrBytes),
-//   steps (side08_step() calls that stepped, since the start), state (=
-//   pico8_state) }.
+//   ready (a promise: resolves once the loop runs, with or without a cart; never
+//   rejects), load(urlOrBytes) (resolves to true when the cart loaded, false
+//   when the bytes are not a cart; rejects when the URL can't be read), steps
+//   (side08_step() calls that stepped, since the start), state (= pico8_state) }.
 
 (function () {
   'use strict';
@@ -108,6 +145,7 @@
   if (!Array.isArray(g.pico8_buttons)) g.pico8_buttons = [0, 0, 0, 0, 0, 0, 0, 0];
   if (!Array.isArray(g.pico8_mouse)) g.pico8_mouse = [0, 0, 0];
   if (!g.pico8_gpio || typeof g.pico8_gpio.length !== 'number') g.pico8_gpio = new Array(128);
+  if (!g.pico8_gamepads || typeof g.pico8_gamepads !== 'object') g.pico8_gamepads = { count: 0 };
   const state = (g.pico8_state = g.pico8_state || {});
   Object.assign(state, {
     is_paused: 0,
@@ -121,9 +159,11 @@
     side08_error: '',
   });
   if (!Array.isArray(state.system_messages)) state.system_messages = [];
+  const say = (msg) => state.system_messages.push(msg);
+  const errText = (e) => String(e && e.message ? e.message : e);
 
   const hooks = (g.side08Hooks = g.side08Hooks || {});
-  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound']) if (!Array.isArray(hooks[k])) hooks[k] = [];
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load']) if (!Array.isArray(hooks[k])) hooks[k] = [];
 
   const callHooks = (name, ...args) => {
     const out = [];
@@ -132,6 +172,7 @@
         out.push(fn(rt, ...args));
       } catch (e) {
         console.error(`side08: ${name} hook failed`, e);
+        if (name === 'beforeFirstStep') out.push(Promise.reject(e)); // said by start()
       }
     }
     return out;
@@ -141,12 +182,13 @@
   let m = null; // the side08.js instance
   let cartLoaded = false;
   let started = false; // the loop runs
+  let crashed = false; // a step threw: no stepping until load() or pico8Reset()
   let dirty = true; // draw at the next animation frame
   let keyBits = 0; // the keyboard's held bits
+  let padBits = 0; // the gamepad's
   let lastHeld = -1;
   let lastMouse = '';
-  const gpioSeen = new Array(128); // pico8_gpio as the runtime last wrote it
-  for (let i = 0; i < 128; i++) gpioSeen[i] = g.pico8_gpio[i];
+  const gpioSeen = new Array(128).fill(0); // pico8_gpio as the cart last had it
 
   const rt = (g.side08Runtime = {
     module: null,
@@ -157,6 +199,25 @@
   });
 
   const heap = () => m.HEAPU8; // read again after every call (api.h)
+
+  // The core's text, held while inside a side08_* call (api.h: a print handler
+  // must not call back in), given to the page after it.
+  let depth = 0;
+  const printed = [];
+  const deliver = (err, s) => {
+    const fn = err ? Module.printErr : Module.print;
+    if (typeof fn === 'function') fn(s);
+    else (err ? console.warn : console.log)(s);
+  };
+  function call(fn) {
+    depth++;
+    try {
+      return fn();
+    } finally {
+      depth--;
+      if (!depth) while (printed.length) deliver(...printed.shift());
+    }
+  }
 
   function toBytes(x) {
     if (x == null) return null;
@@ -178,29 +239,38 @@
   }
 
   function loadBytes(bytes) {
-    const ptr = m._side08_alloc(bytes.length);
-    heap().set(bytes, ptr);
-    const r = m._side08_load_cart(ptr, bytes.length);
-    m._side08_free(ptr);
+    const r = call(() => {
+      const ptr = m._side08_alloc(bytes.length);
+      heap().set(bytes, ptr);
+      const ok = m._side08_load_cart(ptr, bytes.length);
+      m._side08_free(ptr);
+      return ok;
+    });
     if (r) {
       cartLoaded = true;
+      crashed = false;
       syncState();
       dirty = true;
+      callHooks('load', 'load');
     }
     return r;
   }
 
-  // Loads and starts a cart (URL or bytes). Resolves to true when it loaded.
+  // Loads and starts a cart (URL or bytes): true when it loaded, false when the
+  // bytes are not a cart (the running cart goes on).
   async function load(src) {
-    await rt.ready;
+    await moduleReady;
     return !!loadBytes(await cartBytes(src));
   }
 
+  // The first cart: a URL, bytes, or null; throws when _cartdat is not bytes.
   function firstCart() {
     if (Module.side08Cart != null) return Module.side08Cart;
-    if (g._cartdat != null && g._cartdat.length) {
+    if (g._cartdat != null) {
       const b = toBytes(g._cartdat);
-      return b && b.length > ROM_SIZE ? b.subarray(0, ROM_SIZE) : b;
+      if (!b) throw new Error('side08: _cartdat is not bytes');
+      if (!b.length) return null;
+      return b.length > ROM_SIZE ? b.subarray(0, ROM_SIZE) : b;
     }
     return null;
   }
@@ -216,10 +286,10 @@
     state.side08_start_screen = ss;
     state.side08_error = ss === 1 ? m.UTF8ToString(m._side08_error()) : '';
     if (ss !== lastStartScreen) {
-      if (ss === 1) state.system_messages.push('cart error: ' + state.side08_error);
+      if (ss === 1) say('cart error: ' + state.side08_error);
       if (ss === 2) {
         state.shutdown_requested = 1;
-        state.system_messages.push('cart shutdown');
+        say('cart shutdown');
       }
       if (ss === 0) state.shutdown_requested = 0;
       lastStartScreen = ss;
@@ -229,7 +299,7 @@
   // --- input ---
   function pushButtons() {
     if (!m) return;
-    const held = (keyBits | (g.pico8_buttons[0] | 0)) & 0x7f;
+    const held = (keyBits | padBits | (g.pico8_buttons[0] | 0)) & 0x7f;
     if (held !== lastHeld) {
       m._side08_set_buttons(held);
       lastHeld = held;
@@ -250,7 +320,7 @@
     let base = -1;
     for (let i = 0; i < 128; i++) {
       const v = pins[i];
-      if (v !== gpioSeen[i] && v != null) {
+      if (v != null && (v & 255) !== gpioSeen[i]) {
         if (base < 0) base = m._side08_gpio();
         heap()[base + i] = v & 255;
       }
@@ -267,22 +337,54 @@
     }
   }
 
+  // Standard mapping: buttons 12-15 the d-pad, 0 A, 1 B, 2 X, 3 Y, 9 Start.
+  function pollGamepads() {
+    const nav = g.navigator;
+    if (!nav || typeof nav.getGamepads !== 'function') return;
+    let pads;
+    try {
+      pads = nav.getGamepads() || [];
+    } catch (e) {
+      return; // not allowed here (a frame without the gamepad permission)
+    }
+    let count = 0;
+    let bits = 0;
+    for (const p of pads) {
+      if (!p || p.connected === false) continue;
+      if (count++) continue; // player 0: the first pad
+      const b = (k) => !!(p.buttons[k] && p.buttons[k].pressed);
+      const ax = p.axes[0] || 0;
+      const ay = p.axes[1] || 0;
+      if (b(14) || ax < -0.5) bits |= 0x1;
+      if (b(15) || ax > 0.5) bits |= 0x2;
+      if (b(12) || ay < -0.5) bits |= 0x4;
+      if (b(13) || ay > 0.5) bits |= 0x8;
+      if (b(0) || b(3)) bits |= 0x10;
+      if (b(1) || b(2)) bits |= 0x20;
+      if (b(9)) bits |= 0x40;
+    }
+    g.pico8_gamepads.count = count;
+    padBits = bits;
+  }
+
   // --- the frame ---
   let ctx2d = null;
+  let ctxCanvas = null;
   let image = null;
   function canvas() {
-    if (!Module.canvas && typeof document !== 'undefined') Module.canvas = document.querySelector('canvas');
+    if (!Module.canvas && typeof document !== 'undefined' && document.querySelector) Module.canvas = document.querySelector('canvas');
     return Module.canvas;
   }
   function draw() {
     const c = canvas();
     if (!c) return;
-    if (!ctx2d) {
+    if (c !== ctxCanvas) {
       if (c.width !== 128) c.width = 128;
       if (c.height !== 128) c.height = 128;
       if (c.style && !c.style.imageRendering) c.style.imageRendering = 'pixelated';
       ctx2d = c.getContext('2d');
       image = ctx2d.createImageData(128, 128);
+      ctxCanvas = c;
     }
     const p = m._side08_frame_rgba();
     image.data.set(heap().subarray(p, p + 128 * 128 * 4));
@@ -292,19 +394,23 @@
   // --- the loop ---
   let acc = 0;
   let last = 0;
+  let dropped = 0; // ms dropped, reported with the next step
 
-  function step() {
+  function step(info) {
     pushButtons();
     pushMouse();
     pushGpio();
-    const r = m._side08_step();
+    const before = m._side08_frame_count();
+    const r = call(() => m._side08_step());
     if (r > 0) {
       rt.steps++;
       if (m._side08_frame_drawn()) dirty = true;
     }
     pullGpio();
     syncState();
-    callHooks('afterStep', r);
+    // The core (re)started a cart within the step: its frame count is back at 0.
+    if (r > 0 && before > 0 && m._side08_frame_count() === 0) callHooks('load', 'cart');
+    callHooks('afterStep', r, info);
     return r;
   }
 
@@ -314,41 +420,62 @@
     const now = g.performance.now();
     acc += now - last;
     last = now;
+    pollGamepads();
+    pushButtons();
+    if (crashed) acc = 0;
+    const cap = MAX_STEPS_PER_FRAME * STEP_MS;
+    if (acc > cap) {
+      dropped += acc - cap; // a stall: the time past the cap is dropped
+      acc = cap;
+    }
     let n = 0;
-    while (acc >= STEP_MS - STEP_SLACK_MS && n < MAX_STEPS_PER_FRAME) {
+    while (!crashed && acc >= STEP_MS - STEP_SLACK_MS && n < MAX_STEPS_PER_FRAME) {
       acc -= STEP_MS;
       n++;
+      const info = { time: now - acc, dropped };
+      dropped = 0;
       try {
-        step();
+        step(info);
       } catch (e) {
-        started = false;
-        console.error('side08: step failed; the loop stops', e);
-        return;
+        crashed = true;
+        console.error('side08: a step failed; stepping stops until load() or pico8Reset()', e);
+        say('side08: step failed: ' + errText(e));
       }
     }
-    if (acc >= STEP_MS - STEP_SLACK_MS) acc = 0; // capped: drop the rest of the stall
     if (dirty && cartLoaded) {
       dirty = false;
-      draw();
+      try {
+        draw();
+      } catch (e) {
+        console.error('side08: draw failed', e);
+      }
     }
   }
 
   // --- the page API ---
   function pico8Reset() {
     if (!m || !cartLoaded) return;
-    m._side08_reset();
-    syncState();
+    try {
+      call(() => m._side08_reset());
+      crashed = false;
+      syncState();
+    } catch (e) {
+      crashed = true;
+      say('side08: reset failed: ' + errText(e));
+      return;
+    }
     dirty = true;
+    callHooks('load', 'reset');
   }
   function pico8SetPaused(p) {
     if (!m) return;
-    m._side08_set_paused(p ? 1 : 0);
+    call(() => m._side08_set_paused(p ? 1 : 0));
     syncState();
     dirty = true;
   }
   function pico8TogglePaused() {
     if (!m) return;
-    m._side08_toggle_paused();
+    call(() => m._side08_toggle_paused());
     syncState();
     dirty = true;
   }
@@ -378,15 +505,19 @@
   };
   const TYPED = { Enter: '\r', NumpadEnter: '\r', Backspace: '\b', Tab: '\t' };
 
-  const inField = (e) => {
+  // A key aimed at the page itself: not at a button, a link, a field...
+  const forUs = (e) => {
     const t = e.target;
-    if (!t || !t.tagName) return false;
-    return /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || !!t.isContentEditable;
+    return t == null || t === document || t === document.body || t === document.documentElement || t === canvas();
   };
-  const devkit = () => !!m && cartLoaded && (heap()[m._side08_ram() + 0x5f2d] & 1) === 1;
+  const devkit = () => {
+    if (!m || !cartLoaded) return false;
+    const ram = m._side08_ram();
+    return (heap()[ram + 0x5f2d] & 1) === 1;
+  };
 
   function onKeyDown(e) {
-    if (e.ctrlKey || e.metaKey || e.altKey || inField(e)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || !forUs(e)) return;
     let taken = false;
     const bit = KEYS[e.code];
     if (bit) {
@@ -406,9 +537,9 @@
   function onKeyUp(e) {
     const bit = KEYS[e.code];
     if (bit && keyBits & bit) {
-      keyBits &= ~bit;
+      keyBits &= ~bit; // released wherever the focus went
       pushButtons();
-      if (e.preventDefault && !inField(e)) e.preventDefault();
+      if (e.preventDefault && forUs(e)) e.preventDefault();
     }
   }
   function typeKey(ch) {
@@ -423,6 +554,9 @@
     pushButtons();
   }
 
+  // The mouse: pressed on the canvas, followed and released anywhere (so a
+  // button let go off the canvas doesn't stick).
+  let mouseOn = false;
   function mouseAt(e) {
     const c = canvas();
     if (!c || !c.getBoundingClientRect) return;
@@ -430,50 +564,107 @@
     const clamp = (v) => Math.max(0, Math.min(127, Math.floor(v)));
     g.pico8_mouse[0] = clamp(((e.clientX - r.left) * 128) / (r.width || 128));
     g.pico8_mouse[1] = clamp(((e.clientY - r.top) * 128) / (r.height || 128));
-    if (typeof e.buttons === 'number') g.pico8_mouse[2] = e.buttons & 7;
+    if (typeof e.buttons === 'number') g.pico8_mouse[2] = mouseOn ? e.buttons & 7 : 0;
+  }
+  function onMouseDown(e) {
+    if (e.target !== canvas()) return;
+    mouseOn = true;
+    mouseAt(e);
+  }
+  function onMouseMove(e) {
+    if (mouseOn || e.target === canvas()) mouseAt(e);
+  }
+  function onMouseUp(e) {
+    if (!mouseOn) return;
+    mouseAt(e);
+    if (!(e.buttons & 7)) {
+      mouseOn = false;
+      g.pico8_mouse[2] = 0;
+    }
   }
 
   function listen() {
     if (typeof document === 'undefined') return;
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('keyup', onKeyUp);
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('contextmenu', (e) => {
+      if (e.target === canvas() && e.preventDefault) e.preventDefault();
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         releaseAll();
         callHooks('hidden', 'visibilitychange');
+      } else if (started) {
+        // Back: the hidden time is dropped, not caught up.
+        const now = g.performance.now();
+        dropped += now - last + acc;
+        last = now;
+        acc = 0;
       }
     });
     if (g.addEventListener) {
+      g.addEventListener('mousemove', onMouseMove);
+      g.addEventListener('mouseup', onMouseUp);
       g.addEventListener('pagehide', () => callHooks('hidden', 'pagehide'));
       g.addEventListener('blur', () => {
         state.has_focus = 0;
         releaseAll();
+        if (mouseOn) {
+          mouseOn = false;
+          g.pico8_mouse[2] = 0;
+        }
       });
       g.addEventListener('focus', () => (state.has_focus = 1));
-    }
-    const c = canvas();
-    if (c && c.addEventListener) {
-      for (const type of ['mousemove', 'mousedown', 'mouseup']) c.addEventListener(type, mouseAt);
-      c.addEventListener('contextmenu', (e) => e.preventDefault());
     }
   }
 
   // --- start ---
-  async function start() {
+  const domLoaded = () =>
+    typeof document === 'undefined' || !document.readyState || document.readyState !== 'loading'
+      ? Promise.resolve()
+      : new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));
+
+  async function makeModule() {
     const factory = Module.side08Factory || g.createSide08;
     if (typeof factory !== 'function') throw new Error('side08: load side08.js before runtime.js');
-    const print = (s) => (Module.print ? Module.print(s) : console.log(s));
-    const printErr = (s) => (Module.printErr ? Module.printErr(s) : console.warn(s));
+    const print = (s) => (depth ? printed.push([false, s]) : deliver(false, s));
+    const printErr = (s) => (depth ? printed.push([true, s]) : deliver(true, s));
     m = await factory({ print, printErr });
     rt.module = m;
     if (!m._side08_init()) throw new Error('side08: init failed');
     listen();
-    const src = firstCart();
-    if (src != null) {
-      const bytes = await cartBytes(src);
-      if (!loadBytes(bytes)) throw new Error('side08: not a cart');
+    return m;
+  }
+
+  async function start() {
+    try {
+      await moduleReady;
+    } catch (e) {
+      console.error(e);
+      say(errText(e));
+      return rt; // no module: nothing can run
     }
-    await Promise.all(callHooks('beforeFirstStep'));
+    try {
+      const src = firstCart();
+      if (src != null && !loadBytes(await cartBytes(src))) throw new Error('side08: the first cart is not a cart');
+    } catch (e) {
+      console.error(e);
+      say(errText(e));
+    }
+    await domLoaded();
+    const results = await Promise.allSettled(callHooks('beforeFirstStep'));
+    const late = hooks.beforeFirstStep;
+    late.push = function (...fns) {
+      console.warn('side08: a beforeFirstStep hook pushed after the first step began is never called');
+      return Array.prototype.push.apply(this, fns);
+    };
+    for (const r of results) {
+      if (r.status === 'rejected') {
+        console.error('side08: beforeFirstStep hook failed', r.reason);
+        say('side08: beforeFirstStep hook failed: ' + errText(r.reason));
+      }
+    }
     started = true;
     last = g.performance.now();
     acc = 0;
@@ -481,9 +672,7 @@
     return rt;
   }
 
+  const moduleReady = makeModule();
+  moduleReady.catch(() => {}); // said by start()
   rt.ready = start();
-  rt.ready.catch((e) => {
-    console.error(e);
-    state.system_messages.push(String(e && e.message ? e.message : e));
-  });
 })();
