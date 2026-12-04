@@ -1,7 +1,5 @@
 # Moss Moss (30 fps): the first room, moss on its floor, the pause menu.
-# The cart lives outside the repo (carts:moss_moss.p8.png). In side-08 today
-# the moss prince doesn't move (a core bug: nested one-line ifs); the
-# instructions say what a person sees in the embed.
+# The cart lives outside the repo (carts:moss_moss.p8.png).
 #: Start the cart and wait four seconds, pressing nothing: a round room of pink bricks with two square windows, the green moss prince standing on its floor, "[C] JUMP [X] DASH" and "COLORBLIND OPTION IN PAUSE MENU".
 at 120
 moment title
