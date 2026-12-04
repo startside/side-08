@@ -28,10 +28,12 @@ const WOODWORM = path.join(os.homedir(), 'Downloads/woodworm.p8.png');
 // --- the fake page -----------------------------------------------------------
 
 // scripts: the page's scripts, run in order; default: runtime.js on a page
-// that set Module.canvas, with side08.node.js's factory as createSide08.
-function makePage({ globals = {}, hooks, scripts } = {}) {
+// that set Module.canvas (and `module`'s keys), with side08.node.js's factory
+// as createSide08.
+function makePage({ globals = {}, hooks, scripts, module = {} } = {}) {
   const clock = { t: 1000 };
   let rafQueue = [];
+  const raf = { asked: 0, next: 1 };
   const listeners = {};
   const on = (target) => (type, fn) => ((listeners[target + type] ||= []).push(fn));
   const fire = (target, type, e = {}) => {
@@ -79,12 +81,18 @@ function makePage({ globals = {}, hooks, scripts } = {}) {
     location: { origin: 'null', search: '' },
     navigator: { getGamepads: () => pads },
     performance: { now: () => clock.t },
-    requestAnimationFrame: (fn) => rafQueue.push(fn),
+    requestAnimationFrame: (fn) => {
+      raf.asked++;
+      const id = raf.next++;
+      rafQueue.push({ id, fn });
+      return id;
+    },
+    cancelAnimationFrame: (id) => (rafQueue = rafQueue.filter((x) => x.id !== id)),
     addEventListener: on('win:'),
     fetch: async () => {
       throw new Error('no fetch in the proof');
     },
-    ...(scripts ? {} : { createSide08, Module: { canvas, print: () => {}, printErr: () => {} } }),
+    ...(scripts ? {} : { createSide08, Module: { canvas, print: () => {}, printErr: () => {}, ...module } }),
     ...globals,
   };
   context.window = context;
@@ -100,6 +108,9 @@ function makePage({ globals = {}, hooks, scripts } = {}) {
     posted,
     intervals,
     pads,
+    raf,
+    listeners,
+    pending: () => rafQueue.length,
     rt: context.side08Runtime,
     get m() {
       return context.side08Runtime.module;
@@ -109,7 +120,7 @@ function makePage({ globals = {}, hooks, scripts } = {}) {
       clock.t += ms;
       const q = rafQueue;
       rafQueue = [];
-      for (const fn of q) fn(clock.t);
+      for (const { fn } of q) fn(clock.t);
     },
     // `seconds` of a display at `hz` (jitter: +-ms per frame, deterministic).
     run(seconds, hz = 60, jitter = 0) {
@@ -449,8 +460,9 @@ scenario('error and shutdown: the start screen, pico8_state.system_messages', as
   check(st.shutdown_requested === 0, 'reset clears shutdown_requested');
 });
 
-scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (Node imitates the frame: the opaque origin and the sandbox are proved only in a browser)', async (check, note) => {
-  // The host page's script, with a fetch that serves dist/ (and the test carts).
+// frame.html's host script, run with ?search and a fetch that serves dist/ (and
+// the test carts): the srcdoc it writes, and what it fetched.
+async function frameSrcdoc(search) {
   const html = readFileSync(path.join(web, 'frame.html'), 'utf8');
   const hostJs = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
   const els = {};
@@ -458,7 +470,7 @@ scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (No
   const served = [];
   const host = {
     console, URLSearchParams, URL, btoa, Uint8Array, String, Math, RegExp,
-    location: { search: '?cart=test/inputtest.p8', href: 'http://localhost:8000/frame.html', origin: 'http://localhost:8000' },
+    location: { search, href: 'http://localhost:8000/frame.html', origin: 'http://localhost:8000' },
     document: { getElementById: el, querySelectorAll: () => [] },
     addEventListener() {},
     fetch: async (url) => {
@@ -471,7 +483,11 @@ scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (No
   vm.createContext(host);
   vm.runInContext(hostJs, host);
   for (let i = 0; i < 100 && !el('widget').srcdoc; i++) await new Promise((r) => setTimeout(r, 10));
-  const srcdoc = el('widget').srcdoc;
+  return { srcdoc: el('widget').srcdoc, served, els };
+}
+
+scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (Node imitates the frame: the opaque origin and the sandbox are proved only in a browser)', async (check, note) => {
+  const { srcdoc, served } = await frameSrcdoc('?cart=test/inputtest.p8');
   check(srcdoc.length > 800000, `srcdoc written: ${Math.round(srcdoc.length / 1024)} KB; the host fetched ${served.join(', ')}`);
   check(!/<script/.test(srcdoc.replace(/<script>[\s\S]*?<\/script>/g, '')), 'every script inline: no <script src> in the srcdoc');
   const inner = [...srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
@@ -1029,6 +1045,282 @@ scenario('load hook info.afterTrap: true for load() and pico8Reset() after a tra
     seen.join(' ') === 'load:false:false reset:false:false reset:true:false load:true:false load:false:false cart:false:false',
     `load hooks (reason:afterTrap:rt.crashed): ${seen.join(' ')}`,
   );
+});
+
+// --- the widget team's feedback (docs/plans/widget-feedback.md) ----------------------
+
+const settle = (p) => p.then((v) => ({ v }), (e) => ({ e }));
+const later = () => new Promise((r) => setTimeout(r, 20));
+const b64 = (bytes) => Buffer.from(bytes).toString('base64');
+// A fetch the test answers: fetch(url) waits until release(url).
+function heldFetch() {
+  const waiting = {};
+  const asked = [];
+  return {
+    asked,
+    fetch: (url) => {
+      asked.push(url);
+      return new Promise((r) => (waiting[url] = r));
+    },
+    release: (url, bytes, status = 200) => waiting[url](new Response(bytes, { status })),
+  };
+}
+// Every hook, counted.
+function countingHooks() {
+  const calls = [];
+  const hooks = {};
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume']) hooks[k] = [(rt, why) => calls.push(k === 'load' || k === 'hidden' ? `${k}:${why}` : k)];
+  return { hooks, calls, count: (k) => calls.filter((c) => c === k || c.startsWith(k + ':')).length };
+}
+
+scenario("held: side08Start 'held' makes nothing, calls no hook, asks no frame until begin(cart); then the cart runs", async (check) => {
+  let made = 0;
+  const { hooks, calls } = countingHooks();
+  const page = makePage({
+    module: { side08Start: 'held', side08Cart: cart('errortest.p8') },
+    globals: { createSide08: (o) => (made++, createSide08(o)), _cartdat: Array.from(cart('inputtest.p8')) },
+    hooks: { ...hooks, beforeFirstStep: [...hooks.beforeFirstStep, ...seeded().beforeFirstStep] },
+  });
+  let ready = false;
+  page.rt.ready.then(() => (ready = true));
+  await later();
+  page.run(1);
+  check(made === 0 && page.m === null, `no module made (factory called ${made} times)`);
+  check(calls.length === 0, `no hook called (${calls.join()})`);
+  check(page.raf.asked === 0 && Object.keys(page.listeners).length === 0, `no frame asked (${page.raf.asked}), no listener (${Object.keys(page.listeners).join()})`);
+  check(!ready, 'ready pending');
+  check(typeof page.context.Module.pico8Reset === 'function' && typeof page.context.pico8_state === 'object' && Array.isArray(page.context.pico8_buttons), 'the page API and the globals are there');
+  page.context.Module.pico8Reset(); // harmless while held
+  page.context.Module.pico8SetPaused(1);
+  const early = await settle(page.rt.load(cart('seedtest.p8')));
+  check(early.e && /begin\(/.test(String(early.e)) && made === 0, `load() before begin(): rejects (${early.e})`);
+  const r = page.rt.begin(cart('seedtest.p8'));
+  check(r === page.rt.ready, 'begin() returns ready');
+  check((await r) === page.rt && made === 1 && ready, 'ready resolves with side08Runtime once begun; the module made once');
+  check(calls.slice(0, 2).join() === 'load:load,beforeFirstStep', `hooks: ${calls.slice(0, 2).join()}`);
+  page.run(1);
+  check(Math.abs(page.rt.steps - 60) <= 1 && page.canvas.puts > 0, `${page.rt.steps} steps in 1 s, drawn`);
+  const auto = await startPage({ cart: cart('seedtest.p8'), hooks: seeded() });
+  auto.run(1);
+  check(page.frameHash() === auto.frameHash() && page.rt.steps === auto.rt.steps, `begin(cart): the cart given, not Module.side08Cart or _cartdat (frame ${page.frameHash()} as an auto page with it)`);
+  check((await page.rt.begin(cart('inputtest.p8'))) === true && made === 1 && calls.filter((c) => c === 'load:load').length === 2, 'a second begin() is a load(): true, no new module');
+});
+
+scenario('held: begin() of a cart that is not a cart, or of a URL that cannot be read, still resolves (said)', async (check) => {
+  await quiet(async () => {
+    for (const [what, src, globals] of [
+      ['junk bytes', new TextEncoder().encode('not a cart'), {}],
+      ['a 404 URL', 'missing.p8.png', { fetch: async () => new Response('no', { status: 404 }) }],
+    ]) {
+      const page = makePage({ module: { side08Start: 'held' }, globals });
+      const out = await settle(page.rt.begin(src));
+      const msgs = page.context.pico8_state.system_messages;
+      check(out.v === page.rt && msgs.length === 1, `${what}: resolves, said (${JSON.stringify(msgs)})`);
+      check((await page.rt.load(cart('seedtest.p8'))) === true, `${what}: load() after it works`);
+    }
+  });
+});
+
+scenario('suspend(): no frame asked, no step, no draw, the cart untouched; resume() drops the time away', async (check) => {
+  const { FakeIO, show } = fakeObserverClass();
+  const { hooks, calls, count } = countingHooks();
+  const infos = [];
+  hooks.afterStep.push((rt, r, info) => infos.push(info));
+  const page = await startPage({ cart: cart('inputtest.p8'), hooks, globals: { IntersectionObserver: FakeIO } });
+  const st = page.context.pico8_state;
+  const gpio = page.context.pico8_gpio;
+  show(page.canvas, true);
+  page.run(0.5);
+  page.key('keydown', 'KeyZ', 'z'); // held through the suspend
+  page.run(0.2);
+  const held = gpio[0x0f];
+  const before = { steps: page.rt.steps, puts: page.canvas.puts, frame: page.m._side08_frame_count(), hash: page.frameHash(), asked: page.raf.asked };
+  page.rt.suspend();
+  page.rt.suspend();
+  check(st.side08_suspended === 1 && count('suspend') === 1, `side08_suspended 1, the suspend hook once for two calls (${count('suspend')})`);
+  check(page.pending() === 0, 'the frame asked for is cancelled');
+  page.run(2);
+  page.document.hidden = true;
+  page.fire('doc:', 'visibilitychange');
+  page.clock.t += 10000;
+  page.document.hidden = false;
+  page.fire('doc:', 'visibilitychange'); // back from hidden: still suspended
+  show(page.canvas, false);
+  show(page.canvas, true); // back in view: still suspended
+  page.clock.t += 20000;
+  page.run(1);
+  check(page.raf.asked === before.asked && page.pending() === 0, `no frame asked while suspended (${page.raf.asked - before.asked}), hidden and offscreen included`);
+  check(page.rt.steps === before.steps && page.canvas.puts === before.puts, 'no step, no draw');
+  check(page.m._side08_frame_count() === before.frame && page.frameHash() === before.hash && st.is_paused === 0, 'the cart untouched: its frame count, its screen, not paused');
+  const e = page.key('keydown', 'KeyX', 'x');
+  check(!e.defaultPrevented, 'a key while suspended is not taken');
+  infos.length = 0;
+  page.rt.resume();
+  page.rt.resume();
+  check(st.side08_suspended === 0 && count('resume') === 1 && page.pending() === 1, `resume(): side08_suspended 0, the resume hook once, one frame asked (${page.pending()})`);
+  page.frame(1000 / 60);
+  check(infos.length === 1 && infos[0].dropped >= 32900, `the first frame back: ${infos.length} step, dropped ${infos[0]?.dropped.toFixed(0)} ms (no burst)`);
+  page.run(1);
+  check(Math.abs(infos.length - 61) <= 1, `then 60 a second (${infos.length - 1})`);
+  check(gpio[0x0f] === held && gpio[1] === 0, `Z released by the suspend (held ${held} updates, still ${gpio[0x0f]}); X while suspended never reached the cart`);
+  check(calls.filter((c) => c === 'suspend' || c === 'resume').join() === 'suspend,resume', 'hooks: suspend, then resume');
+});
+
+scenario('suspend() before the first step: the first step waits for resume(); held: no hook until begun', async (check) => {
+  // auto: suspended at once, while the module is being made
+  const a = countingHooks();
+  const page = makePage({ hooks: a.hooks, module: { side08Cart: cart('seedtest.p8') } });
+  page.rt.suspend();
+  await page.rt.ready;
+  page.run(1);
+  check(page.rt.steps === 0 && page.raf.asked === 0, `ready, no frame asked, no step (${page.rt.steps})`);
+  check(a.count('suspend') === 1, 'the suspend hook called (the module is being made)');
+  page.rt.resume();
+  page.run(1);
+  check(Math.abs(page.rt.steps - 60) <= 1 && a.count('resume') === 1, `resume(): ${page.rt.steps} steps in 1 s`);
+  // held: suspended before begin()
+  const h = countingHooks();
+  const p2 = makePage({ hooks: h.hooks, module: { side08Start: 'held' } });
+  p2.rt.suspend();
+  check(h.calls.length === 0 && p2.context.pico8_state.side08_suspended === 1, 'held: suspend() calls no hook');
+  await p2.rt.begin(cart('seedtest.p8'));
+  p2.run(1);
+  check(p2.rt.steps === 0 && p2.raf.asked === 0, 'begun while suspended: no frame, no step');
+  p2.rt.resume();
+  p2.run(1);
+  check(Math.abs(p2.rt.steps - 60) <= 1 && h.count('resume') === 0, `resume(): ${p2.rt.steps} steps; no resume hook (no suspend hook came before it)`);
+});
+
+scenario('newest wins: two overlapping load()s, only the newer loads; the older resolves false', async (check) => {
+  const f = heldFetch();
+  const { hooks, count } = countingHooks();
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks, globals: { fetch: f.fetch } });
+  page.run(0.2);
+  const older = page.rt.load('a.p8');
+  await later();
+  const newer = page.rt.load(cart('inputtest.p8'));
+  check((await newer) === true, 'the newer (bytes): true');
+  f.release('a.p8', cart('errortest.p8'));
+  check((await older) === false, 'the older (a URL fetched after it): false');
+  check(count('load') === 2, `loaded: the first cart and the newer only (${count('load')} load hooks)`);
+  page.run(0.5);
+  const ref = await startPage({ cart: cart('inputtest.p8') });
+  ref.run(0.5);
+  check(page.frameHash() === ref.frameHash(), `inputtest runs (frame ${page.frameHash()})`);
+  // two loads of bytes called together: the second wins
+  const [x, y] = await Promise.all([page.rt.load(cart('errortest.p8')), page.rt.load(cart('seedtest.p8'))]);
+  check(x === false && y === true && count('load') === 3, `bytes, then bytes: ${x}, ${y}`);
+  // held: begin(slow URL), then load(bytes): the first cart never loads
+  const g2 = heldFetch();
+  const c2 = countingHooks();
+  const p2 = makePage({ module: { side08Start: 'held' }, hooks: c2.hooks, globals: { fetch: g2.fetch } });
+  const ready = p2.rt.begin('slow.p8');
+  for (let i = 0; i < 100 && !g2.asked.length; i++) await later();
+  const l = p2.rt.load(cart('seedtest.p8'));
+  check((await l) === true, 'load() during begin(): true');
+  g2.release('slow.p8', cart('errortest.p8'));
+  check((await ready) === p2.rt && c2.count('load') === 1 && p2.context.pico8_state.system_messages.length === 0, `begin()'s cart, older: not loaded, nothing said (${c2.count('load')} load hook)`);
+});
+
+scenario('load(src, { signal }): aborted before the bytes load, rejects with an AbortError and loads nothing', async (check) => {
+  const f = heldFetch();
+  const { hooks, count } = countingHooks();
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks, globals: { fetch: f.fetch } });
+  page.run(0.2);
+  const hash = page.frameHash();
+  const c1 = new AbortController();
+  const p = settle(page.rt.load('a.p8', { signal: c1.signal }));
+  for (let i = 0; i < 100 && !f.asked.length; i++) await later();
+  c1.abort();
+  f.release('a.p8', cart('inputtest.p8'));
+  const r = await p;
+  check(r.e && r.e.name === 'AbortError', `aborted while fetching: rejects ${r.e && r.e.name} (${r.e && r.e.message})`);
+  const c2 = new AbortController();
+  c2.abort();
+  const q = await settle(page.rt.load(cart('inputtest.p8'), { signal: c2.signal }));
+  check(q.e && q.e.name === 'AbortError', `aborted before the call: rejects ${q.e && q.e.name}`);
+  page.run(0.2);
+  check(count('load') === 1 && page.context.pico8_state.side08_start_screen === 0, `nothing loaded (${count('load')} load hook): the cart runs on`);
+  const c3 = new AbortController();
+  check((await page.rt.load(cart('inputtest.p8'), { signal: c3.signal })) === true, 'not aborted: true');
+  c3.abort();
+  page.run(0.2);
+  check(count('load') === 2 && page.frameHash() !== hash, 'aborted after it loaded: nothing happens, the cart runs');
+});
+
+scenario('{ base64 }: Module.side08Cart, begin() and load() take it; the same frame as the bytes', async (check) => {
+  const bytes = cart('seedtest.p8');
+  const ref = await startPage({ cart: bytes, hooks: seeded() });
+  ref.run(1);
+  const a = await startPage({ cart: { base64: b64(bytes) }, hooks: seeded() });
+  a.run(1);
+  check(a.frameHash() === ref.frameHash() && a.canvasHash() === ref.canvasHash() && a.rt.steps === ref.rt.steps, `Module.side08Cart = { base64 }: frame ${a.frameHash()} (bytes: ${ref.frameHash()})`);
+  const h = makePage({ module: { side08Start: 'held' }, hooks: seeded() });
+  await h.rt.begin({ base64: b64(bytes) });
+  h.run(1);
+  check(h.frameHash() === ref.frameHash(), `begin({ base64 }): frame ${h.frameHash()}`);
+  const png = cart('cartparsetest.p8.png');
+  const l = await startPage({ hooks: seeded() });
+  check((await l.rt.load({ base64: b64(png) })) === true, 'load({ base64 }) of a .p8.png: true');
+  l.run(0.5);
+  const mem = l.m.HEAPU8, ram = l.m._side08_ram();
+  check(mem[ram] === 0xff && mem[ram + 1] === 0x01, 'its sprites in memory');
+  // the atob path, where Uint8Array.fromBase64 is missing
+  const o = makePage({ hooks: seeded() });
+  const had = vm.runInContext('typeof Uint8Array.fromBase64', o.context);
+  vm.runInContext('delete Uint8Array.fromBase64', o.context);
+  await o.rt.ready;
+  check((await o.rt.load({ base64: b64(bytes) })) === true, `without Uint8Array.fromBase64 (atob; this Node has it: ${had}): true`);
+  o.run(1);
+  check(o.frameHash() === ref.frameHash(), `same frame ${o.frameHash()}`);
+  const bad = await settle(l.rt.load({ base64: '%%% not base64' }));
+  check(bad.e && /base64/.test(bad.e.message), `bad base64: rejects (${bad.e && bad.e.message})`);
+  const s = await settle(l.rt.load(b64(bytes)));
+  check(s.e && /no fetch/.test(s.e.message), 'a plain string is still a URL (fetched)');
+});
+
+scenario('Tab is never taken: not typed into a devkit cart, default not prevented; Escape too; other keys as before', async (check) => {
+  const page = await startPage({ cart: cart('inputtest.p8') });
+  const gpio = page.context.pico8_gpio;
+  page.run(0.5);
+  const tab = page.key('keydown', 'Tab', 'Tab');
+  const shiftTab = page.fire('doc:', 'keydown', { code: 'Tab', key: 'Tab', shiftKey: true, target: page.document.body });
+  const onCanvas = page.key('keydown', 'Tab', 'Tab', page.canvas);
+  const esc = page.key('keydown', 'Escape', 'Escape');
+  page.run(0.1);
+  check(!tab.defaultPrevented && !shiftTab.defaultPrevented && !onCanvas.defaultPrevented, 'Tab, Shift+Tab, Tab on the canvas: default not prevented');
+  check(!esc.defaultPrevented, 'Escape: default not prevented');
+  check(gpio[0x0e] === 0, `nothing typed (count ${gpio[0x0e]})`);
+  const a = page.key('keydown', 'KeyA', 'a');
+  const up = page.key('keydown', 'ArrowUp', 'ArrowUp');
+  page.run(0.1);
+  check(a.defaultPrevented && up.defaultPrevented && gpio[0x0e] === 1 && gpio[0x10] === 97, `a typed and taken, arrows taken (count ${gpio[0x0e]}, ord ${gpio[0x10]})`);
+});
+
+scenario('ready rejects when the module cannot be made: no factory, a factory that throws or rejects, init failing', async (check) => {
+  await quiet(async () => {
+    const initFails = async (o) => {
+      const m = await createSide08(o);
+      m._side08_init = () => 0;
+      return m;
+    };
+    for (const [what, factory, re] of [
+      ['no factory', undefined, /load side08\.js before runtime\.js/],
+      ['a factory that throws', () => { throw new Error('no wasm here'); }, /no wasm here/],
+      ['a factory that rejects', async () => { throw new Error('compile failed'); }, /compile failed/],
+      ['side08_init() failing', initFails, /init failed/],
+    ]) {
+      const page = makePage({ globals: { createSide08: factory }, module: { side08Cart: cart('seedtest.p8') } });
+      const r = await settle(page.rt.ready);
+      check(r.e && re.test(r.e.message) && page.context.pico8_state.system_messages.length === 1, `auto, ${what}: ready rejects (${r.e && r.e.message}), said`);
+      const l = await settle(page.rt.load(cart('seedtest.p8')));
+      check(!!l.e && page.raf.asked === 0, `auto, ${what}: load() rejects, no loop`);
+      const h = makePage({ globals: { createSide08: factory }, module: { side08Start: 'held' } });
+      const b = await settle(h.rt.begin(cart('seedtest.p8')));
+      const rr = await settle(h.rt.ready);
+      check(b.e && re.test(b.e.message) && rr.e === b.e, `held, ${what}: begin() and ready reject with it`);
+    }
+  });
 });
 
 // --- run ---------------------------------------------------------------------------

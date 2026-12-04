@@ -8,21 +8,41 @@
 //   <script src="runtime.js"></script>
 //
 // Classic script, no modules: everything is a plain global, as the official
-// player has it. It starts on its own as soon as it is loaded.
+// player has it. It starts on its own as soon as it is loaded, unless held.
+//
+// --- Held start --------------------------------------------------------------
+//   Module.side08Start    read when runtime.js runs: 'auto' (or unset) starts at
+//                         once; 'held' sets up the globals below,
+//                         window.side08Runtime and the page API, and nothing
+//                         else: no module made (side08.js's factory is not
+//                         called, no wasm compiled or run), no listener, no
+//                         animation frame, no hook called, until
+//                         side08Runtime.begin(cart). Module.side08Cart and
+//                         _cartdat are ignored when held: the cart comes with
+//                         begin().
 //
 // --- The cart ----------------------------------------------------------------
-// The first of these that is set when runtime.js runs:
-//   Module.side08Cart  ours: a URL (string) of a .p8.png, .p8 or 32,768-byte
-//                      ROM, fetched; or the file's bytes (Uint8Array,
-//                      ArrayBuffer or an array of numbers).
+// A cart, wherever one is taken (Module.side08Cart, begin(), load()), is:
+//   a string           a URL of a .p8.png, .p8 or 32,768-byte ROM, fetched (a
+//                      data: URL too);
+//   bytes              the file's bytes: a Uint8Array, an ArrayBuffer or an
+//                      array of numbers;
+//   { base64: '...' }  the file's bytes as base64 text (no data: prefix).
+// The first cart, when not held: the first of these that is set when
+// runtime.js runs:
+//   Module.side08Cart  ours: a cart as above.
 //   _cartdat           the official export's: the ROM as bytes (an array of
 //                      numbers, a Uint8Array or an ArrayBuffer), with _cartname.
 //                      Longer than 32,768 bytes: the first 32,768 are the ROM.
-// None: the runtime runs without a cart; side08Runtime.load(urlOrBytes) starts
-// one later (the shell's file picker uses it). A first cart that fails (not
-// found, not a cart, _cartdat not bytes) is said in pico8_state.system_messages
-// and the runtime runs without a cart, ready for load(). The core keeps the
-// bytes for reset.
+// None: the runtime runs without a cart; side08Runtime.load(cart) starts one
+// later (the shell's file picker uses it). A first cart that fails (not found,
+// not a cart, bad base64, _cartdat not bytes) is said in
+// pico8_state.system_messages and the runtime runs without a cart, ready for
+// load(). The core keeps the bytes for reset.
+// The newest cart asked for wins: the first cart, begin() and every load()
+// take a number when called; one that a newer call overtook before its bytes
+// loaded loads nothing (load() resolves false; a first cart overtaken is not
+// said).
 //
 // --- What the page sets (page -> runtime), all optional -----------------------
 //   Module.canvas         where the frame is drawn: 128x128, scaled by the page's
@@ -54,7 +74,8 @@
 //                         shutdown, a cart that didn't load, a failed step or
 //                         hook; the page may empty it), and ours:
 //                         side08_start_screen (0, 1 error, 2 shutdown: api.h's
-//                         side08_start_screen()), side08_error (the message).
+//                         side08_start_screen()), side08_error (the message),
+//                         side08_suspended (0/1: side08Runtime.suspend()).
 //   pico8_gamepads.count  gamepads connected (the runtime polls them).
 //   Module.pico8Reset()            restart the cart from its kept bytes
 //   Module.pico8SetPaused(p)       open (truthy) or close the pause menu
@@ -67,12 +88,15 @@
 //   arrows; Z, C, N = O; X, V, M = X; Enter, P = the menu (pause). By position
 //   (KeyboardEvent.code), so the keys sit where they do on a QWERTY board.
 //   In devkit mode (the cart poked 0x5f2d bit 0) every key typed also goes to
-//   the cart (stat(30)/stat(31)): the character, Enter "\r", Backspace "\b",
-//   Tab "\t". Only keys aimed at the page itself are taken (default prevented):
-//   their target is the body, the document or the canvas. A key on a button, a
-//   link, a form field or anything else focused is left alone, and so is any
-//   key with Ctrl/Cmd/Alt. Keys are released when the window loses focus or
-//   the page is hidden.
+//   the cart (stat(30)/stat(31)): the character, Enter "\r", Backspace "\b".
+//   Only keys aimed at the page itself are taken (default prevented): their
+//   target is the body, the document or the canvas. A key on a button, a link,
+//   a form field or anything else focused is left alone, and so is any key
+//   with Ctrl/Cmd/Alt. Tab (Shift+Tab too) and Escape are never taken, devkit
+//   or not: not typed into the cart, the default not prevented, so the focus
+//   can always leave the player. While suspended no key is taken. Keys are
+//   released when the window loses focus, the page is hidden or the runtime
+//   is suspended.
 //   Gamepads (the first connected, standard mapping): d-pad or left stick,
 //   A/Y = O, B/X = X, Start = menu.
 //
@@ -90,9 +114,20 @@
 //   reset, the pause set from the page).
 //   A step that throws (a wasm trap) stops the stepping, says so in
 //   system_messages; load() and pico8Reset() start it again.
+//   side08Runtime.suspend(): no animation frame is asked for (the pending one
+//   is cancelled), no step, nothing drawn. The cart is not paused: its memory,
+//   its frame count and is_paused are untouched, nothing is drawn over it.
+//   The keyboard's, the gamepad's and the mouse's held buttons are released
+//   (pico8_buttons is the page's). Hidden and offscreen don't restart it.
+//   side08Runtime.resume(): the loop again; the time away is dropped, not
+//   caught up, as after a hidden page (the next step's info.dropped). Both are
+//   idempotent. Suspended before the first step (or while held), the first
+//   step waits for resume(). load(), pico8Reset() and pico8SetPaused() work
+//   while suspended; their frame is drawn after resume().
 //
 // --- Hooks (for audio.js, saves.js: they add their own file, no edit here) ----
-//   window.side08Hooks = { beforeFirstStep: [], afterStep: [], hidden: [], sound: [], load: [] }
+//   window.side08Hooks = { beforeFirstStep: [], afterStep: [], hidden: [], sound: [], load: [],
+//                          suspend: [], resume: [] }
 //   made by whichever script runs first; push functions into the arrays:
 //     beforeFirstStep(rt)    once, after the first cart loaded (or failed to),
 //                            before the first step; may return a promise: all
@@ -139,6 +174,22 @@
 //                            cart's own save write, made from memory a trap may
 //                            have half-written, may be in the outbox then.
 //                            false otherwise, and always for 'cart'.
+//     suspend(rt)            side08Runtime.suspend() stopped the loop (once per
+//                            change: a second suspend() calls nothing), after
+//                            the held buttons were released. Called from
+//                            begin() on (from the start when not held): it can
+//                            come before the first step, the module still
+//                            being made (rt.module null) or the first cart
+//                            loading. Not called while held: a suspend()
+//                            before begin() calls no hook. Called while
+//                            rt.crashed too. (audio.js: suspend the
+//                            AudioContext; saves.js: write every key waiting,
+//                            as for hidden.)
+//     resume(rt)             side08Runtime.resume(), before the loop asks for
+//                            its next frame; only after a suspend hook call
+//                            (the two come in pairs: a suspend() made while
+//                            held is resumed without either). (audio.js:
+//                            resume the AudioContext.)
 //   Except beforeFirstStep, hooks pushed later are called too (the arrays are
 //   read at each call). A hook that throws is reported on the console; the
 //   loop goes on.
@@ -156,13 +207,33 @@
 //   Nothing else: no side08_step, side08_save_flush or side08_save_put, no
 //   side08_audio_fill (play silence), no reading or writing of the cart's memory
 //   (side08_ram, side08_gpio, the frame) to act on it.
-//   rt is window.side08Runtime: { module (the side08.js instance, Module._side08_*),
-//   ready (a promise: resolves once the loop runs, with or without a cart; never
-//   rejects), load(urlOrBytes) (resolves to true when the cart loaded, false
-//   when the bytes are not a cart; rejects when the URL can't be read), steps
-//   (side08_step() calls that stepped, since the start), state (= pico8_state),
-//   crashed (read-only: true after a step threw, until pico8Reset() or load()
-//   restarts stepping) }.
+//   rt is window.side08Runtime: {
+//     module    the side08.js instance (Module._side08_*); null until made.
+//     ready     a promise: resolves with rt once the loop runs (or would, when
+//               suspended), with or without a cart (a first cart that fails is
+//               said, not rejected); rejects with the error when the module
+//               can't be made (no side08.js factory, the factory throws or
+//               rejects: the wasm doesn't compile or instantiate;
+//               side08_init() fails), said in system_messages too. Held:
+//               pending until begin().
+//     begin(cart)  held: makes the module, loads the cart, calls the
+//               beforeFirstStep hooks, starts the loop; returns ready. Once
+//               begun (and always when not held), begin(cart) is load(cart)
+//               and returns what load() does.
+//     load(cart, { signal })  resolves to true when the cart loaded, false
+//               when the bytes are not a cart or a newer begin()/load()
+//               overtook it before its bytes loaded (the running cart goes
+//               on); rejects when the URL can't be read or the base64 is not
+//               base64, when the module can't be made, and, held, before
+//               begin() (the error says to call begin()). signal, an
+//               AbortSignal: aborted before the bytes load, load() rejects
+//               with an AbortError and loads nothing; aborted after, nothing
+//               happens.
+//     suspend(), resume()  see the loop above.
+//     steps     side08_step() calls that stepped, since the start.
+//     state     = pico8_state.
+//     crashed   read-only: true after a step threw, until pico8Reset() or
+//               load() restarts stepping. }
 
 (function () {
   'use strict';
@@ -190,13 +261,14 @@
     shutdown_requested: 0,
     side08_start_screen: 0,
     side08_error: '',
+    side08_suspended: 0,
   });
   if (!Array.isArray(state.system_messages)) state.system_messages = [];
   const say = (msg) => state.system_messages.push(msg);
   const errText = (e) => String(e && e.message ? e.message : e);
 
   const hooks = (g.side08Hooks = g.side08Hooks || {});
-  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load']) if (!Array.isArray(hooks[k])) hooks[k] = [];
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume']) if (!Array.isArray(hooks[k])) hooks[k] = [];
 
   // A wasm trap, from any realm (the module may come from another).
   const isTrap = (e) =>
@@ -223,6 +295,9 @@
   };
 
   // --- the module ---
+  // 'held': nothing is made or run until side08Runtime.begin(cart).
+  const held = Module.side08Start === 'held';
+  let moduleReady = null; // the module being made: set by boot()
   let m = null; // the side08.js instance
   let cartLoaded = false;
   let started = false; // the loop runs
@@ -232,6 +307,9 @@
   let padBits = 0; // the gamepad's
   let lastHeld = -1;
   let lastMouse = '';
+  let latest = 0; // the number of the newest cart asked for (the first cart, begin(), load())
+  let suspended = false; // suspend(): no animation frames, no steps
+  let suspendHooked = false; // the suspend hooks were called: resume's come next
   const gpioSeen = new Array(128).fill(0); // pico8_gpio as the cart last had it
 
   const rt = (g.side08Runtime = {
@@ -240,6 +318,9 @@
     steps: 0,
     state,
     load,
+    begin,
+    suspend,
+    resume,
   });
   Object.defineProperty(rt, 'crashed', { get: () => crashed, enumerable: true });
 
@@ -272,15 +353,37 @@
     return null;
   }
 
-  async function cartBytes(src) {
+  // { base64: '...' }: the file's bytes as base64 text (not a data: URL).
+  function fromBase64(text) {
+    try {
+      if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(text);
+      const bin = g.atob(text);
+      const b = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+      return b;
+    } catch (e) {
+      throw new Error('side08: the cart\'s base64 is not base64');
+    }
+  }
+
+  async function cartBytes(src, signal) {
     if (typeof src === 'string') {
-      const res = await fetch(src);
+      const res = await fetch(src, signal ? { signal } : undefined);
       if (!res.ok) throw new Error(`side08: ${src}: ${res.status}`);
       return new Uint8Array(await res.arrayBuffer());
     }
     const b = toBytes(src);
-    if (!b) throw new Error('side08: a cart is a URL or bytes');
-    return b;
+    if (b) return b;
+    if (src && typeof src === 'object' && typeof src.base64 === 'string') return fromBase64(src.base64);
+    throw new Error('side08: a cart is a URL, bytes or { base64 }');
+  }
+
+  function abortError() {
+    const msg = 'side08: load() aborted';
+    if (typeof g.DOMException === 'function') return new g.DOMException(msg, 'AbortError');
+    const e = new Error(msg);
+    e.name = 'AbortError';
+    return e;
   }
 
   function loadBytes(bytes) {
@@ -310,11 +413,27 @@
     return r;
   }
 
-  // Loads and starts a cart (URL or bytes): true when it loaded, false when the
-  // bytes are not a cart (the running cart goes on).
-  async function load(src) {
+  // Loads and starts a cart (URL, bytes or { base64 }): true when it loaded,
+  // false when the bytes are not a cart or a newer cart was asked for since
+  // (the running cart goes on).
+  async function load(src, { signal } = {}) {
+    if (!moduleReady) throw new Error('side08: held: call side08Runtime.begin(cart) first');
+    const n = ++latest;
+    const check = () => {
+      if (signal && signal.aborted) throw abortError();
+      return n === latest;
+    };
     await moduleReady;
-    return !!loadBytes(await cartBytes(src));
+    if (!check()) return false;
+    let bytes;
+    try {
+      bytes = await cartBytes(src, signal);
+    } catch (e) {
+      if (!check()) return false; // aborted while fetching: an AbortError, whatever fetch threw
+      throw e;
+    }
+    if (!check()) return false;
+    return !!loadBytes(bytes);
   }
 
   // The first cart: a URL, bytes, or null; throws when _cartdat is not bytes.
@@ -474,9 +593,18 @@
     return r;
   }
 
-  function frame() {
-    if (!started) return;
-    g.requestAnimationFrame(frame);
+  // One loop at a time: suspend() makes the frame already asked for (if the
+  // browser still calls it) a no-op.
+  let loopId = 0;
+  let rafId = 0;
+  function requestFrame() {
+    const id = loopId;
+    rafId = g.requestAnimationFrame(() => frame(id));
+  }
+
+  function frame(id) {
+    if (!started || suspended || id !== loopId) return;
+    requestFrame();
     const now = g.performance.now();
     // Back from offscreen: the browser runs this frame before the observer
     // says the canvas is in view again, so the time away is dropped here, all
@@ -571,7 +699,7 @@
     KeyX: 0x20, KeyV: 0x20, KeyM: 0x20,
     Enter: 0x40, NumpadEnter: 0x40, KeyP: 0x40,
   };
-  const TYPED = { Enter: '\r', NumpadEnter: '\r', Backspace: '\b', Tab: '\t' };
+  const TYPED = { Enter: '\r', NumpadEnter: '\r', Backspace: '\b' };
 
   // A key aimed at the page itself: not at a button, a link, a field...
   const forUs = (e) => {
@@ -585,6 +713,7 @@
   };
 
   function onKeyDown(e) {
+    if (suspended || e.key === 'Tab' || e.code === 'Tab' || e.key === 'Escape' || e.code === 'Escape') return;
     if (e.ctrlKey || e.metaKey || e.altKey || !forUs(e)) return;
     let taken = false;
     const bit = KEYS[e.code];
@@ -640,7 +769,7 @@
     if (typeof e.buttons === 'number') g.pico8_mouse[2] = mouseOn ? e.buttons & 7 : 0;
   }
   function onMouseDown(e) {
-    if (e.target !== canvas()) return;
+    if (suspended || e.target !== canvas()) return;
     mouseOn = true;
     mouseAt(e);
   }
@@ -694,9 +823,48 @@
     if (!started) return;
     const now = g.performance.now();
     if (now - last < 2 * STEP_MS) return;
+    dropAway(now);
+  }
+  function dropAway(now) {
     dropped += now - last + acc;
     last = now;
     acc = 0;
+  }
+
+  // --- suspend and resume ---
+  function releaseInput() {
+    keyBits = 0;
+    padBits = 0;
+    if (mouseOn) {
+      mouseOn = false;
+      g.pico8_mouse[2] = 0;
+    }
+    pushButtons();
+  }
+  function suspend() {
+    if (suspended) return;
+    suspended = true;
+    state.side08_suspended = 1;
+    loopId++;
+    if (rafId && typeof g.cancelAnimationFrame === 'function') g.cancelAnimationFrame(rafId);
+    rafId = 0;
+    releaseInput();
+    if (moduleReady) {
+      suspendHooked = true;
+      callHooks('suspend');
+    }
+  }
+  function resume() {
+    if (!suspended) return;
+    suspended = false;
+    state.side08_suspended = 0;
+    if (suspendHooked) {
+      suspendHooked = false;
+      callHooks('resume');
+    }
+    if (!started) return; // start() asks for the first frame
+    dropAway(g.performance.now());
+    requestFrame();
   }
 
   // The canvas out of view: 'offscreen'. Where there is no
@@ -750,20 +918,27 @@
     return m;
   }
 
-  async function start() {
+  // cart: a function giving the first cart (it may throw), called once the
+  // module is made; n: its number (a newer load() wins over it).
+  async function start(cart, n) {
     try {
       await moduleReady;
     } catch (e) {
       console.error(e);
       say(errText(e));
-      return rt; // no module: nothing can run
+      throw e; // no module: nothing can run
     }
     try {
-      const src = firstCart();
-      if (src != null && !loadBytes(await cartBytes(src))) throw new Error('side08: the first cart is not a cart');
+      const src = cart();
+      if (src != null) {
+        const bytes = n === latest ? await cartBytes(src) : null;
+        if (bytes && n === latest && !loadBytes(bytes)) throw new Error('side08: the first cart is not a cart');
+      }
     } catch (e) {
-      console.error(e);
-      say(errText(e));
+      if (n === latest) {
+        console.error(e);
+        say(errText(e)); // overtaken by a load(): not said
+      }
     }
     await domLoaded();
     const results = await Promise.allSettled(callHooks('beforeFirstStep'));
@@ -781,11 +956,31 @@
     started = true;
     last = g.performance.now();
     acc = 0;
-    g.requestAnimationFrame(frame);
+    if (!suspended) requestFrame();
     return rt;
   }
 
-  const moduleReady = makeModule();
-  moduleReady.catch(() => {}); // said by start()
-  rt.ready = start();
+  // Makes the module and starts the loop with the first cart.
+  function boot(cart) {
+    const n = ++latest;
+    moduleReady = makeModule();
+    moduleReady.catch(() => {}); // said by start()
+    return start(cart, n);
+  }
+
+  // Held: the first begin(cart) starts everything; later ones are load()s.
+  let begun = !held;
+  let settleReady = null;
+  function begin(cart) {
+    if (begun) return load(cart);
+    begun = true;
+    boot(() => cart).then(settleReady.resolve, settleReady.reject);
+    return rt.ready;
+  }
+
+  if (held) {
+    rt.ready = new Promise((resolve, reject) => (settleReady = { resolve, reject }));
+  } else {
+    rt.ready = boot(firstCart);
+  }
 })();
