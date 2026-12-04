@@ -130,7 +130,7 @@ $(DIST)/%.html: $(WEB)/%.html
 	@mkdir -p $(DIST)
 	cp $< $@
 
-page-proof: node
+page-proof: node page
 	WOODWORM="$(WOODWORM)" node $(WEB)/test/page-proof.mjs
 
 audio-proof: node
