@@ -100,7 +100,7 @@ Your points, answered as `docs/plans/widget-feedback.md` plans them. All landed 
 | 4 | Carts as base64 | `{ base64: '…' }` is a cart wherever one is taken: `Module.side08Cart`, `begin()`, `load()`. A plain string is still a URL. `frame.html` inlines its cart this way. | Your own base64 decoding |
 | 5 | What the host's storage must guarantee | `saves.js`'s header: `getAll()` returns every key any `put()` wrote, from every copy of the widget. Keep one record per key and list the saves by reading the records, never through a shared list of keys that each copy reads, changes and writes back (two copies lose a key). The last `put()` wins, a whole text at a time. | Your shared key list, if you have one |
 | 6 | Tab | Tab and Shift+Tab are never taken, in any mode: never typed into a cart, never default-prevented. Escape is left alone too. | Your Tab filter (keep it if you like: harmless) |
-| 7 | The stale branch pointer | Fixed above ("Start from Startside's `main`"). | — |
+| 7 | The stale branch pointer | Fixed: "Start from Startside's `main`", under "Not done" below. | — |
 | 8 | `ready` rejects when the wasm fails | `ready` (and `begin()`) rejects with the error: no `side08.js`, the wasm fails, init fails. A cart that isn't a cart, or a URL that can't be read, still resolves and is said in `system_messages`. The rejection is never unhandled, so a page that doesn't read `ready` gets no console error. | Your `module: null` check |
 
 **Also changed:**
