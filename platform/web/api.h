@@ -191,6 +191,51 @@ SIDE08_API int side08_set_paused(int paused);
 SIDE08_API int side08_toggle_paused(void);
 
 // ===========================================================================
+// The pause menu's host items, and the player's settings
+// ===========================================================================
+//
+// The pause menu is PICO-8's: CONTINUE, the cart's items (menuitem()),
+// OPTIONS, RESET CART, then QUIT when the host handles it. OPTIONS is SOUND,
+// VOLUME, FULLSCREEN when the host handles it, CONTROLS (the keys, and
+// "<n> JOYSTICKS DETECTED") and BACK. The pause button (the menu bit) closes the
+// menu from any page; it opens on CONTINUE.
+//
+// The host's switches, at any time (read by the menu every frame); all off
+// after side08_init():
+//   side08_set_host_quit(1)        QUIT shown, last in the menu.
+//   side08_set_host_fullscreen(1)  FULLSCREEN shown in OPTIONS, after VOLUME.
+//   side08_set_fullscreen(on)      what FULLSCREEN shows: ON (1) or OFF (0), the
+//                                  host's own state.
+//   side08_set_joysticks(n)        the n of CONTROLS' "<n> JOYSTICKS DETECTED".
+SIDE08_API void side08_set_host_quit(int handled);
+SIDE08_API void side08_set_host_fullscreen(int handled);
+SIDE08_API void side08_set_fullscreen(int on);
+SIDE08_API void side08_set_joysticks(int count);
+
+// The player's sound settings: one state, the menu's and the host's. SOUND on
+// (1) or off (0); VOLUME in steps, 0 to 8 (8 after side08_init(); a value
+// outside is clamped). The core keeps them across carts and only shows them:
+// the host applies them (a page's gain: off 0, on volume / 8). The menu
+// changes them (O or X on SOUND, left and right on VOLUME), which is an event
+// (side08_menu_events()); a host's own set is none.
+SIDE08_API void side08_set_sound(int on);
+SIDE08_API int side08_sound(void);
+SIDE08_API void side08_set_volume(int steps);
+SIDE08_API int side08_volume(void);
+
+// What the menu did since the last call, then cleared: bits
+//   1  QUIT chosen (O or X on it). The core does nothing else: the menu stays
+//      open, the cart paused; the host does what QUIT means to it.
+//   2  FULLSCREEN chosen. The core does nothing else: the host goes in or out
+//      of full screen and says so with side08_set_fullscreen().
+//   4  SOUND or VOLUME changed: read side08_sound() and side08_volume().
+// Read after every step (the menu runs inside a step).
+#define SIDE08_MENU_QUIT 1
+#define SIDE08_MENU_FULLSCREEN 2
+#define SIDE08_MENU_SOUND 4
+SIDE08_API int side08_menu_events(void);
+
+// ===========================================================================
 // The frame
 // ===========================================================================
 
@@ -203,7 +248,9 @@ SIDE08_API int side08_toggle_paused(void);
 //   133, 134, 135  rotate 90, 180, 270 degrees clockwise;
 //   anything else  as drawn.
 // While the pause menu is open, no screen mode: the menu is drawn for the
-// screen as it is.
+// screen as it is. As PICO-8 shows it, the menu's rectangle (the cart's screen
+// darkened under it, one pixel round its frame) is in the default colours, and
+// the cart's screen around it in the cart's screen palette.
 // RGBA (65,536 bytes, alpha 255), or one byte a pixel with the screen colour
 // (0-15, 128-143) to look up in side08_palette_rgba() (144 RGBA entries; 16-127
 // unused). The pointers stay valid; the contents change at the next call.

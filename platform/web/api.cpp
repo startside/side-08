@@ -183,6 +183,7 @@ int side08_init(void) {
     _audio = new Audio(_memory);
     _vm = new Vm(_host, _memory, nullptr, nullptr, _audio);
     _vm->SetPauseMenuExits(false);
+    _vm->SetPauseMenuOptions(true);
 
     _host->setUpPaletteColors();
     _host->oneTimeSetup(_audio);
@@ -410,6 +411,58 @@ int side08_toggle_paused(void) {
 }
 
 // ---------------------------------------------------------------------------
+// The pause menu's host items and the player's settings
+// ---------------------------------------------------------------------------
+
+void side08_set_host_quit(int handled) {
+    if (_vm) {
+        _vm->SetHostQuit(handled != 0);
+    }
+}
+
+void side08_set_host_fullscreen(int handled) {
+    if (_vm) {
+        _vm->SetHostFullscreen(handled != 0);
+    }
+}
+
+void side08_set_fullscreen(int on) {
+    if (_vm) {
+        _vm->SetFullscreen(on != 0);
+    }
+}
+
+void side08_set_joysticks(int count) {
+    if (_vm) {
+        _vm->SetJoystickCount(count);
+    }
+}
+
+void side08_set_sound(int on) {
+    if (_vm) {
+        _vm->SetSoundOn(on != 0);
+    }
+}
+
+int side08_sound(void) {
+    return (!_vm || _vm->GetSoundOn()) ? 1 : 0;
+}
+
+void side08_set_volume(int steps) {
+    if (_vm) {
+        _vm->SetVolume(steps);
+    }
+}
+
+int side08_volume(void) {
+    return _vm ? _vm->GetVolume() : Vm::PauseMenuVolumeSteps;
+}
+
+int side08_menu_events(void) {
+    return _vm ? _vm->TakeMenuEvents() : 0;
+}
+
+// ---------------------------------------------------------------------------
 // The frame
 // ---------------------------------------------------------------------------
 
@@ -419,13 +472,22 @@ uint8_t* side08_frame_indexed(void) {
     }
     uint8_t* fb = _vm->GetPicoInteralFb();
     uint8_t* map = _vm->GetScreenPaletteMap();
-    // The pause menu is drawn for the screen as it is: no screen mode.
+    // The pause menu is drawn for the screen as it is: no screen mode. Its
+    // rectangle is shown with the default palette, the cart's screen around it
+    // with the cart's screen palette, as PICO-8 shows them.
     uint8_t mode = _vm->IsPaused() ? 0 : _memory->drawState.drawMode;
+    int rect[4];
+    bool menu = _vm->GetPauseMenuRect(rect);
+    uint8_t* cartMap = _vm->GetPausedScreenPaletteMap();
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
             int sx, sy;
             sourcePixel(mode, x, y, sx, sy);
-            _indexed[y * W + x] = map[getPixelNibble(sx, sy, fb)] & 0x8f;
+            uint8_t* m = map;
+            if (menu && (x < rect[0] || x > rect[2] || y < rect[1] || y > rect[3])) {
+                m = cartMap;
+            }
+            _indexed[y * W + x] = m[getPixelNibble(sx, sy, fb)] & 0x8f;
         }
     }
     return _indexed;
