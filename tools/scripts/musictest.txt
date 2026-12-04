@@ -1,0 +1,11 @@
+# musictest.p8 (60 fps): its frame shows the note playing (stat(50)), which moves
+# only by the samples pulled: the canonical schedule makes it reproducible.
+wait 2
+moment title
+at 120
+moment play
+pause              # the sound is silent while paused; the menu draws over the cart
+wait 20
+resume
+at 240
+moment later

@@ -1,0 +1,8 @@
+# seedtest.rom (60 fps): what is drawn depends on the seed (rnd() in _init).
+wait 1
+moment title
+at 90
+moment play
+reset              # same seed again after a reset: the same pictures
+wait 1
+moment title_again

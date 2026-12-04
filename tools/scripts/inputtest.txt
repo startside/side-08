@@ -1,0 +1,23 @@
+# inputtest.p8 (30 fps): presses of O and X, a held O, keys, the mouse, the pause menu.
+wait 10
+moment title
+press O            # one step: read once, as btnp and btn
+wait 5
+press X 3
+wait 4
+hold O             # held: btnp repeats after 15 frames, then every 4
+wait 40
+release
+key a
+type hi
+mouse 64 32 1
+wait 6
+moment play
+press M            # the menu bit: opens the pause menu
+wait 10
+moment menu
+resume
+wait 10
+reset
+wait 8
+moment after_reset
