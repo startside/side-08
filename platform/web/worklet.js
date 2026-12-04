@@ -28,14 +28,16 @@
 //       dryIdle  the times it ran dry after {idle} or {flush} (not faults:
 //                nothing more was sent); none before the first samples;
 //       queued   samples left in the queue;
-//       dryInfo  the last time it ran dry while fed, as the audio thread saw
-//                it: {time (context s), queuedBeforeMs (the queue when that
+//       dryInfo  only on the report of a dry (while fed), as the audio
+//                thread saw it: {time (context s), queuedBeforeMs (the queue when that
 //                block began), sinceFedMs (context time since samples last
 //                came), lastFedSamples, runMs (frames rendered back to back,
 //                within a wall-clock millisecond or so: the output's burst
 //                then), runMax1sMs and lateMax1sMs (the longest such run, and
 //                how late a run began after the one before, beyond the
-//                audio that one rendered, over the second before)}; wall times from Date.now().
+//                audio that one rendered, over the last one to two seconds)}.
+//                The last three from Date.now(): null unless it has about
+//                1 ms precision (see timing()).
 //
 // Any context rate works (3000 Hz up): below 22050 Hz a frame moves past
 // several samples, so it waits for 3 + floor(22050 / rate) of them.
@@ -79,13 +81,16 @@
       // for dryInfo
       this.fedAt = 0;
       this.fedN = 0;
-      this.wall = null;
-      this.run = 0;
-      this.runMax = 0;
-      this.runAt = 0;
-      this.lateMax = 0;
-      this.lateAt = 0;
-      this.dryInfo = null;
+      this.wall = null; // Date.now() at the last block
+      this.wallStep = 0; // the clock's precision seen (ms)
+      this.clockOk = false;
+      this.run = 0; // frames of the current run
+      this.runWall = 0; // Date.now() when it began
+      this.sec = -1; // the context's second of the current buckets
+      this.runCur = 0;
+      this.runPrev = 0;
+      this.lateCur = 0;
+      this.latePrev = 0;
       this.port.onmessage = (e) => this.message(e.data);
     }
 
@@ -120,8 +125,9 @@
       }
     }
 
-    report() {
-      this.port.postMessage({
+    // dryInfo only on the report that counts a dry (main: stats().dryEvents)
+    report(dryInfo) {
+      const r = {
         played: this.played,
         time: g.currentTime + this.blockLen / g.sampleRate,
         dry: this.dry,
@@ -129,8 +135,9 @@
         queued: this.count,
         overflow: this.overflow,
         sampleRate: g.sampleRate,
-        dryInfo: this.dryInfo,
-      });
+      };
+      if (dryInfo) r.dryInfo = dryInfo;
+      this.port.postMessage(r);
     }
 
     process(inputs, outputs) {
@@ -178,19 +185,17 @@
       this.xm1 = xm1;
       this.frac = frac;
       let now = false;
+      let dryInfo = null;
       if (ranDry) {
         if (this.fed) {
           this.dry++;
           now = true;
-          const ms = 1000 / g.sampleRate;
-          this.dryInfo = {
+          dryInfo = {
             time: g.currentTime,
             queuedBeforeMs: (queuedBefore * 1000) / IN_RATE,
             sinceFedMs: (g.currentTime - this.fedAt) * 1000,
             lastFedSamples: this.fedN,
-            runMs: this.run * ms,
-            runMax1sMs: this.runMax * ms,
-            lateMax1sMs: this.lateMax,
+            ...this.dryTiming(),
           };
         } else if (this.wasPlaying) {
           this.dryIdle++;
@@ -203,39 +208,62 @@
       }
       if (now || ++this.blocks >= REPORT_BLOCKS) {
         this.blocks = 0;
-        this.report();
+        this.report(dryInfo);
       }
       return true;
     }
 
     // The audio thread's own timing, for dryInfo: blocks rendered back to
-    // back (a burst; a catch-up after a late callback), and how late a block
-    // came, by the wall clock (Date.now(), a millisecond or so).
+    // back (a burst; a catch-up after a late callback), and how late a run
+    // began after the one before, beyond the audio that one rendered, by the
+    // wall clock (Date.now()). Kept per second of the context's time, in two
+    // buckets: the maxima cover the last one to two seconds. Usable only with
+    // a clock of about 1 ms: its precision is the gcd of the steps it has
+    // taken; coarser (or no Date, or a run past a second: a stuck clock) the
+    // fields are null.
     timing(n) {
-      const wall = g.Date ? g.Date.now() : 0;
+      const D = g.Date;
+      if (!D || typeof D.now !== 'function') {
+        this.clockOk = false;
+        return;
+      }
+      const wall = D.now();
       const ms = 1000 / g.sampleRate;
-      const t = g.currentTime;
-      if (t - this.lateAt > 1) this.lateMax = 0;
+      const sec = Math.floor(g.currentTime);
+      if (sec !== this.sec) {
+        const next = sec === this.sec + 1;
+        this.runPrev = next ? this.runCur : 0;
+        this.latePrev = next ? this.lateCur : 0;
+        this.runCur = 0;
+        this.lateCur = 0;
+        this.sec = sec;
+      }
+      if (this.wall != null && wall !== this.wall) {
+        let a = Math.abs(wall - this.wall);
+        let b = this.wallStep || a;
+        while (b) [a, b] = [b, a % b];
+        this.wallStep = a;
+      }
       if (this.wall != null && wall - this.wall < Math.max(1, (n * ms) / 2)) {
         this.run += n;
       } else {
-        // a new run: late by what the wall clock took beyond the last run's audio
-        if (this.wall != null) {
-          const late = wall - this.runWall - this.run * ms;
-          if (late >= this.lateMax) {
-            this.lateMax = late;
-            this.lateAt = t;
-          }
-        }
+        if (this.wall != null) this.lateCur = Math.max(this.lateCur, wall - this.runWall - this.run * ms);
         this.run = n;
         this.runWall = wall;
       }
-      if (t - this.runAt > 1) this.runMax = 0;
-      if (this.run >= this.runMax) {
-        this.runMax = this.run;
-        this.runAt = t;
-      }
+      this.runCur = Math.max(this.runCur, this.run);
       this.wall = wall;
+      this.clockOk = this.wallStep > 0 && this.wallStep <= 2 && this.run * ms <= 1000;
+    }
+
+    dryTiming() {
+      if (!this.clockOk) return { runMs: null, runMax1sMs: null, lateMax1sMs: null };
+      const ms = 1000 / g.sampleRate;
+      return {
+        runMs: this.run * ms,
+        runMax1sMs: Math.max(this.runCur, this.runPrev) * ms,
+        lateMax1sMs: Math.max(this.lateCur, this.latePrev),
+      };
     }
   }
 
