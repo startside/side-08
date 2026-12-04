@@ -15,8 +15,12 @@
 // The core's music moves only by the samples pulled (side08_audio_fill), so
 // the page always pulls, after each step:
 //   - with a running output (an AudioContext running, the worklet loaded and
-//     reporting): what the worklet's queue is missing to hold TARGET_MS
-//     (100 ms). The worklet reports what it has played and when (the
+//     reporting): what the worklet's queue is missing to hold its target:
+//     100 ms, or more for an output that renders in large bursts (a big
+//     hardware buffer): twice the burst and two steps. The burst is measured
+//     as the largest jump of the context's clock from one animation frame to
+//     the next (not across a stall or a hidden page), never below the
+//     context's baseLatency, decaying slowly. The worklet reports what it has played and when (the
 //     context's time); between reports the played count is extrapolated by the
 //     context's clock (22050 samples a second), never past what was sent. So
 //     the pulls follow the audio's clock, not the steps': 22050 a second of
@@ -24,18 +28,21 @@
 //     steps (catch-up), each step but the last aims at the queue as it will
 //     be at its own time (info.time), so the pulls are spread over them.
 //   - without one (no AudioContext, none allowed yet, suspended, the worklet
-//     not loaded, or the audio clock stopped for STALL_MS, 250 ms, which the
-//     music loses): 22050 samples a second
+//     not loaded or failed, or the audio clock stopped for 250 ms or three
+//     bursts, which the music loses): 22050 samples a second
 //     of the steps' time (info.time), less the time the loop dropped
 //     (info.dropped: time the cart didn't run), thrown away. So the music and
 //     stat(46-57) never freeze.
-// Muting is a gain (pico8_state.sound_volume / 256 on a GainNode); the pulls
-// go on.
+// Going from the output to time flushes the worklet's queue (it would play
+// late). Muting is a gain (pico8_state.sound_volume / 256 on a GainNode,
+// ramped); the pulls go on.
 //
 // --- The context --------------------------------------------------------------
 // pico8_audio_context when the page set one (used as it is; resumed on a
 // gesture when suspended). Otherwise ours, made at the first gesture (pointer,
-// mouse, touch, key) in this document and left in pico8_audio_context. In a
+// mouse, touch, key) in this document and left in pico8_audio_context. A
+// closed context (given closed, or closed later) is let go at the next
+// gesture, which adopts or makes another. In a
 // frame the gesture must happen inside the frame: a click in the host page
 // doesn't unlock the frame's audio.
 //
@@ -53,7 +60,8 @@
 //     or 'none'), sampleRate, worklet ('blob', 'data', 'loading', 'none',
 //     'failed'), dry (the worklet's count of times its queue ran dry while fed:
 //     0 is the goal), dryIdle, queuedMs (the worklet's queue at its last
-//     report), pulled, sent, discarded (samples), overflow, error }
+//     report), targetMs, burstMs, pulled, sent, discarded (samples),
+//     overflow, error }
 //   window.side08Audio.context: the AudioContext in use (or null).
 // In a frame (window.parent is another window) the stats are also posted to
 // the parent once a second: {side08Audio: stats}.
@@ -63,12 +71,14 @@
 
   const g = globalThis;
   const RATE = 22050;
-  const TARGET_MS = 100;
-  const TARGET = (TARGET_MS * RATE) / 1000;
-  const STALL_MS = 250;
-  const START_GRACE_S = 0.5;
-  const MAX_PULL = RATE; // per step: a second at most, whatever happens
   const STEP_MS = 1000 / 60;
+  const MIN_TARGET_MS = 100;
+  const MIN_STALL_MS = 250;
+  const MIN_GRACE_S = 0.5;
+  const MAX_BURST_S = 0.5; // a burst measured longer is taken as this
+  const BURST_FRAME_MS = 50; // a frame later than this (a stall) measures no burst
+  const BURST_DECAY = 0.998; // per animation frame: a half-life of about 6 s at 60 Hz
+  const MAX_PULL = RATE; // per step: a second at most, whatever happens
 
   const hooks = (g.side08Hooks = g.side08Hooks || {});
   for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load']) if (!Array.isArray(hooks[k])) hooks[k] = [];
@@ -83,6 +93,7 @@
 
   let sent = 0; // samples posted to the worklet
   let floor = 0; // played at least: everything sent before the last flush
+  let base = 0; // sent before this node: its worklet counts from 0
   let rep = null; // the worklet's last report
   let pulled = 0;
   let discarded = 0;
@@ -92,6 +103,14 @@
   let ctxSeen = -1; // ctx.currentTime as last seen by a step
   let ctxSeenAt = 0; // the step time it was first seen at
   let volume = -1;
+  let noContext = false; // the browser has no AudioContext
+  let burst = 0; // s: the most the audio clock moves at once (the output's buffer)
+  let frameNow = null; // performance.now() of the last step's animation frame
+  let frameCt = -1; // ctx.currentTime then
+
+  // The output's burst sets the queue: 100 ms, or two bursts and two steps.
+  const targetS = () => Math.max(MIN_TARGET_MS / 1000, 2 * burst + (2 * STEP_MS) / 1000);
+  const stallMs = () => Math.max(MIN_STALL_MS, 3000 * burst);
 
   const say = (msg) => {
     const st = g.pico8_state;
@@ -119,16 +138,31 @@
       fail('gain', e);
       return;
     }
+    burst = Math.min(MAX_BURST_S, Math.max(0, Number(c.baseLatency) || 0));
     worklet = 'loading';
     loadModule(c)
       .then((kind) => {
-        node = new g.AudioWorkletNode(c, 'side08-sound', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
-        node.port.onmessage = (e) => (rep = e.data);
-        node.connect(gain);
+        if (ctx !== c) return; // dropped meanwhile (closed)
+        const n = new g.AudioWorkletNode(c, 'side08-sound', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+        n.port.onmessage = (e) => {
+          if (node === n) rep = e.data;
+        };
+        n.onprocessorerror = (e) => {
+          if (node !== n) return;
+          node = null;
+          rep = null;
+          floor = sent;
+          worklet = 'failed';
+          fail('the worklet stopped', e && e.message ? e : 'processorerror');
+        };
+        n.connect(gain);
+        base = floor = sent;
+        node = n;
         nodeTime = c.currentTime;
         worklet = kind;
       })
       .catch((e) => {
+        if (ctx !== c) return;
         worklet = 'failed';
         fail('the worklet', e);
       });
@@ -159,19 +193,41 @@
     }
   }
 
-  // The page's context, when it set one.
+  // The page's context, when it set one (not a closed one).
   function adopt() {
     if (ctx) return;
     const pc = g.pico8_audio_context;
-    if (pc && typeof pc.createGain === 'function') setup(pc);
+    if (pc && typeof pc.createGain === 'function' && pc.state !== 'closed') setup(pc);
+  }
+
+  // A closed context is let go: the next gesture adopts or makes another.
+  function drop() {
+    if (node) {
+      try {
+        node.disconnect();
+      } catch (e) {
+        // closed with its context
+      }
+    }
+    ctx = null;
+    gain = null;
+    node = null;
+    rep = null;
+    worklet = 'none';
+    floor = sent;
+    live = false;
+    frameCt = -1;
+    side08Audio.context = null;
   }
 
   // A gesture in this document: make the context (or adopt the page's), resume it.
   function gesture() {
+    if (ctx && ctx.state === 'closed') drop();
     adopt();
-    if (!ctx && !error) {
+    if (!ctx && !noContext) {
       const AC = g.AudioContext || g.webkitAudioContext;
       if (typeof AC !== 'function') {
+        noContext = true;
         fail('no AudioContext', 'this browser has none');
       } else {
         try {
@@ -179,6 +235,7 @@
           g.pico8_audio_context = c;
           setup(c);
         } catch (e) {
+          noContext = true;
           fail('AudioContext', e);
         }
       }
@@ -197,14 +254,17 @@
     const st = g.pico8_state;
     const v = st && st.sound_volume != null ? Number(st.sound_volume) : 256;
     if (v === volume || !gain) return;
+    const level = Math.max(0, Math.min(1, (v || 0) / 256));
+    // a ramp (10 ms time constant), not a step: no click; the first set at once
+    if (volume >= 0 && typeof gain.gain.setTargetAtTime === 'function') gain.gain.setTargetAtTime(level, ctx.currentTime, 0.01);
+    else gain.gain.value = level;
     volume = v;
-    gain.gain.value = Math.max(0, Math.min(1, (v || 0) / 256));
   }
 
   // --- the queue ---
   function played() {
     let p = floor;
-    if (rep) p = Math.max(p, rep.played + Math.max(0, ctx.currentTime - rep.time) * RATE);
+    if (rep) p = Math.max(p, base + rep.played + Math.max(0, ctx.currentTime - rep.time) * RATE);
     return Math.min(p, sent);
   }
 
@@ -216,11 +276,28 @@
     if (ct !== ctxSeen) {
       ctxSeen = ct;
       ctxSeenAt = t;
-    } else if (t - ctxSeenAt > STALL_MS) {
+    } else if (t - ctxSeenAt > stallMs()) {
       return false; // the audio clock stopped
     }
-    if (rep) return ct - rep.time < STALL_MS / 1000;
-    return ct - nodeTime < START_GRACE_S;
+    if (rep) return ct - rep.time < stallMs() / 1000;
+    return ct - nodeTime < Math.max(MIN_GRACE_S, 3 * burst);
+  }
+
+  // The burst: how far the context's clock moves from one animation frame to
+  // the next (the output renders its buffer at once, the clock jumps by it).
+  // Frames later than BURST_FRAME_MS (a stall, a hidden page) are not
+  // measured: the clock moved because the page didn't. The largest jump is
+  // kept, decaying slowly; never below the context's baseLatency.
+  function measureBurst() {
+    const now = g.performance.now();
+    if (now === frameNow) return; // another step of the same frame
+    const ct = ctx && ctx.state === 'running' ? ctx.currentTime : -1;
+    if (ct >= 0 && frameCt >= 0 && frameNow != null && now - frameNow <= BURST_FRAME_MS) {
+      const base = Math.max(0, Number(ctx.baseLatency) || 0);
+      burst = Math.min(MAX_BURST_S, Math.max(ct - frameCt, burst * BURST_DECAY, base));
+    }
+    frameNow = now;
+    frameCt = ct;
   }
 
   function pull(n, post) {
@@ -251,18 +328,21 @@
     const elapsed = lastTime == null ? STEP_MS : Math.max(0, t - lastTime - dropped);
     lastTime = t;
 
+    measureBurst();
     const runs = outputRuns(t);
     if (runs !== live) {
       live = runs;
       carry = 0;
-      if (!runs && node) node.port.postMessage({ idle: true });
+      // to time: what the worklet holds would play late, after the music
+      // the time pulls move on; dropped
+      if (!runs) flush();
     }
     if (live) {
       // In a catch-up frame (several steps), each step but the last aims at
       // the queue as it will be at its own time (info.time), so the pulls are
       // spread over the steps; the last aims at the full TARGET.
       const lag = Math.max(0, g.performance.now() - t - STEP_MS);
-      const want = Math.floor(played() + TARGET - (lag * RATE) / 1000 - sent);
+      const want = Math.floor(played() + targetS() * RATE - (lag * RATE) / 1000 - sent);
       pull(Math.min(want, MAX_PULL), true);
     } else {
       carry += (elapsed * RATE) / 1000;
@@ -286,6 +366,8 @@
       dry: rep ? rep.dry : 0,
       dryIdle: rep ? rep.dryIdle : 0,
       queuedMs: rep ? (rep.queued * 1000) / RATE : 0,
+      targetMs: targetS() * 1000,
+      burstMs: burst * 1000,
       pulled,
       sent,
       discarded,
@@ -297,7 +379,12 @@
   const side08Audio = (g.side08Audio = { stats, context: null, flush });
 
   hooks.afterStep.push(afterStep);
-  hooks.load.push(() => flush());
+  hooks.load.push(() => {
+    flush();
+    // a new start: the time since the last step (a crash, a long wait) is not owed
+    lastTime = null;
+    carry = 0;
+  });
   hooks.hidden.push(() => {
     if (node) node.port.postMessage({ idle: true });
   });
