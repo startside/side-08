@@ -2,12 +2,12 @@ pico-8 cartridge // http://www.pico-8.com
 version 42
 __lua__
 -- memgrowtest: builds tables of several megabytes in _init
--- (120,000 small tables), more than the wasm module's first
+-- (300,000 small tables, about 30 MB), more than the wasm module's first
 -- memory, then draws from them and from rnd().
 -- (loops stay under 32767: pico-8 numbers are 16.16.)
 function _init()
  big={}
- for j=1,120 do
+ for j=1,300 do
   local row={}
   for k=1,1000 do
    row[k]={k,flr(rnd(16))}
@@ -15,7 +15,7 @@ function _init()
   big[j]=row
  end
  sum=0
- for j=1,120 do sum+=big[j][j][2] end
+ for j=1,300 do sum+=big[j][j][2] end
 end
 
 function _update60()
