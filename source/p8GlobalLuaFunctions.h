@@ -139,22 +139,15 @@ function assert(cond, msg)
 end
 
 function cartdata(s)
-    if __cartdata() then
-        print('cartdata() can only be called once')
-        abort()
-        return false
-    end
     -- PICO-8 documentation: id is a string up to 64 characters long
     if #s == 0 or #s > 64 then
-        print('cart data id too long')
-        abort()
+        abort('cart data id too long')
         return false
     end
     -- PICO-8 documentation: legal characters are a..z, 0..9 and underscore (_)
     -- PICO-8 changelog: allow '-' in cartdat() names
     if string.match(s, '[^-abcdefghijklmnopqrstuvwxyz0123456789_]') then
-        print('cart data id: bad char')
-        abort()
+        abort('cart data id: bad char')
         return false
     end
     return __cartdata(s)
@@ -394,17 +387,22 @@ function __z8_strlen(s)
     return #string.gsub(s, '[\128-\255]', 'XX')
 end
 
--- Stubs for unimplemented functions
+-- Stubs for unimplemented functions: they do nothing
 local function stub(s)
-    return function(a) __stub(s.."("..(a and '"'..tostr(a)..'"' or "")..")") end
+    return function(a) end
 end
 save = stub("save")
 info = stub("info")
-abort = stub("abort")
+-- stops the cart with an error: the message is kept for the start screen.
+-- __z8_tick checks the flag, so a coroutine of the cart's own can't catch it
+function abort(msg)
+    __z8_abort = msg and tostr(msg) or "abort"
+    error(__z8_abort, 0)
+end
 folder = stub("folder")
 resume = stub("resume")
 reboot = stub("reboot")
-dir = stub("dir")
+dir = function() return {} end
 ls = dir
 
 function flip()
@@ -545,6 +543,7 @@ function __z8_reset_cartdata()
 end
 
 function __z8_run_cart(cart_code)
+    __z8_abort = nil
     -- Glue code that manages the game loop after the cart's code runs.
     local glue_code = [[--
         if (_init) _init()
@@ -607,6 +606,15 @@ function __z8_run_cart(cart_code)
     end)
 end
 
+-- an abort() ends the cart at once: the start cart, with its message
+local function __z8_end_aborted()
+    local msg = __z8_abort
+    __z8_abort, __z8_stopped = nil, false
+    printh(msg)
+    __loaddefaultcart()
+    return -1, msg
+end
+
 -- FIXME: this function is quite a mess
 function __z8_tick()
     if (costatus(__z8_loop) == "dead") return -1
@@ -614,12 +622,22 @@ function __z8_tick()
     -- Check if pause menu is active
     if __ispaused() then
         _update_buttons()
-        __f08_menu_update()
+        -- a menu item's callback may abort()
+        local ok, menuerr = pcall(__f08_menu_update)
+        if (__z8_abort) return __z8_end_aborted()
+        if (not ok) error(menuerr, 0)
         __f08_menu_draw()
         return 0
     end
 
+    if (__z8_abort) return __z8_end_aborted()
+
     ret, err = coresume(__z8_loop)
+
+    -- abort() stops the cart even when a coroutine of its own caught its error
+    if __z8_abort then
+        ret, err, __z8_abort, __z8_stopped = false, __z8_abort, nil, false
+    end
 
     -- XXX: test eris persistence
     __z8_persist_delay += 1

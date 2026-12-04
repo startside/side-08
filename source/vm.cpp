@@ -654,9 +654,8 @@ bool Vm::Step(){
         Logger_Write("error calling tick function: %s\n", message);
         _cartLoadError = "Error in main loop: " + std::string(message);
         lua_pop(_luaState, 1);
-        // Return to menu on error
+        // Return to menu on error, in this step: the cart doesn't run again
         QueueCartChange(DefaultCartName);
-        return false;
     }
     else
     {
