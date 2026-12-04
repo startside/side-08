@@ -10,6 +10,10 @@
 #   make node       dist/side08.node.js + dist/side08.node.wasm (the proof's)
 #   make native     dist/side08-native
 #   make proof      builds, then runs platform/web/test/proof.mjs
+#   make page       runtime.js, shell.html, frame.html (and Woodworm, when
+#                   $(WOODWORM) exists: its .p8.png and woodworm.js, its ROM as
+#                   _cartdat) copied into dist/, to serve from there
+#   make page-proof builds the Node module, runs platform/web/test/page-proof.mjs
 #
 # Emscripten: `source ~/emsdk/emsdk_env.sh` first (em++ on the PATH).
 
@@ -63,7 +67,7 @@ NATIVE_OBJS := $(call obj,native,$(SRCS))
 WASM_OBJS   := $(call obj,wasm,$(SRCS))
 DRIVER_OBJ  := $(call obj,native,$(WEB)/test/native.cpp)
 
-.PHONY: all wasm single node native proof clean
+.PHONY: all wasm single node native proof page page-proof clean
 
 all: wasm single node native
 
@@ -99,6 +103,27 @@ $(DIST)/side08.node.js: $(WASM_OBJS)
 
 proof: all
 	node $(WEB)/test/proof.mjs
+
+# The page (agent D): copied next to the builds, so dist/ serves as it is.
+PAGE_FILES := runtime.js shell.html frame.html
+WOODWORM   ?= $(HOME)/Downloads/woodworm.p8.png
+
+page: wasm single $(addprefix $(DIST)/,$(PAGE_FILES))
+	@if [ -f "$(WOODWORM)" ]; then \
+	  cp "$(WOODWORM)" $(DIST)/woodworm.p8.png && \
+	  node $(WEB)/test/page-cartjs.mjs $(DIST)/woodworm.p8.png $(DIST)/woodworm.js woodworm.p8; \
+	fi
+
+$(DIST)/runtime.js: $(WEB)/runtime.js
+	@mkdir -p $(DIST)
+	cp $< $@
+
+$(DIST)/%.html: $(WEB)/%.html
+	@mkdir -p $(DIST)
+	cp $< $@
+
+page-proof: node
+	node $(WEB)/test/page-proof.mjs
 
 clean:
 	rm -rf $(BUILD) $(DIST)

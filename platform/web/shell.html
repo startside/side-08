@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<!--
+  side-08's shell: a page in the spirit of the PICO-8 web export's shell (a
+  canvas, reset, pause, sound, full screen), written for side-08; none of
+  Lexaloffle's files are in it. It talks to the player only through the official
+  page API (runtime.js), so the real CC0 shell can take its place.
+
+  Served from platform/web/dist/ (make -C platform/web page copies it there):
+    cd platform/web/dist && python3 -m http.server 8000
+    http://localhost:8000/shell.html?cart=woodworm.p8.png   a .p8.png / .p8 / ROM by URL
+    http://localhost:8000/shell.html?cartjs=woodworm.js     an export-style script
+                                                            (_cartname, _cartdat)
+    http://localhost:8000/shell.html                        pick a file
+  ?single=1 loads side08.single.js (the wasm inside) in place of side08.js.
+
+  To use Lexaloffle's CC0 shell instead: where it adds the export's script
+  (<cart>.js, in p8_run_cart()), add three scripts in this order: a script
+  setting _cartname/_cartdat (or set Module.side08Cart), side08.js, runtime.js.
+  Everything else it calls (Module.canvas, pico8_buttons, pico8_state,
+  Module.pico8Reset/pico8TogglePaused/pico8ToggleSound) is runtime.js's.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>side-08</title>
+<style>
+  html, body { margin: 0; background: #222; color: #ccc; font: 13px/1.4 system-ui, sans-serif; }
+  #player { display: flex; flex-direction: column; align-items: center; padding: 16px; gap: 10px; }
+  #screen { background: #000; display: flex; align-items: center; justify-content: center; }
+  #canvas { width: 512px; height: 512px; image-rendering: pixelated; display: block; outline: none; }
+  #screen:fullscreen #canvas { width: min(100vw, 100vh); height: min(100vw, 100vh); }
+  #bar { display: flex; gap: 6px; }
+  #bar button { background: #333; color: #ddd; border: 1px solid #555; border-radius: 4px; padding: 4px 10px; cursor: pointer; font: inherit; }
+  #bar button:hover { background: #444; }
+  #status { font-family: ui-monospace, monospace; font-size: 12px; color: #999; white-space: pre-wrap; max-width: 512px; }
+  label { font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div id="player">
+  <div id="screen"><canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault();"></canvas></div>
+  <div id="bar">
+    <button id="b-reset" title="Reset">reset</button>
+    <button id="b-pause" title="Pause (Enter, P)">pause</button>
+    <button id="b-sound" title="Sound">sound: on</button>
+    <button id="b-full" title="Full screen">full screen</button>
+  </div>
+  <label>cart: <input id="pick" type="file" accept=".png,.p8,.rom,.bin"></label>
+  <div id="status"></div>
+</div>
+
+<script>
+  // The page's side of the official API, as an export's shell sets it up.
+  var Module = { canvas: document.getElementById('canvas') };
+  var pico8_buttons = [0, 0, 0, 0, 0, 0, 0, 0];
+  var pico8_mouse = [0, 0, 0];
+  var pico8_gpio = new Array(128);
+  var pico8_gamepads = { count: 0 };
+  var pico8_state = {};
+
+  var params = new URLSearchParams(location.search);
+  if (params.get('cart')) Module.side08Cart = params.get('cart');
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = function () { reject(new Error('could not load ' + src)); };
+      document.body.appendChild(s);
+    });
+  }
+
+  var scripts = [];
+  if (params.get('cartjs')) scripts.push(params.get('cartjs'));
+  scripts.push(params.get('single') ? 'side08.single.js' : 'side08.js', 'runtime.js');
+  scripts.reduce(function (p, src) { return p.then(function () { return loadScript(src); }); }, Promise.resolve())
+    .then(function () { return side08Runtime.ready; })
+    .catch(function (e) { document.getElementById('status').textContent = String(e); });
+
+  // The buttons, as the export's shell wires them.
+  document.getElementById('b-reset').onclick = function () { Module.pico8Reset(); };
+  document.getElementById('b-pause').onclick = function () { Module.pico8TogglePaused(); };
+  document.getElementById('b-sound').onclick = function () { Module.pico8ToggleSound(); };
+  document.getElementById('b-full').onclick = function () {
+    var el = document.getElementById('screen');
+    if (document.fullscreenElement) document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen();
+  };
+  // Buttons take no focus: Enter and the arrows stay the game's.
+  document.querySelectorAll('#bar button').forEach(function (b) {
+    b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  });
+
+  document.getElementById('pick').onchange = function (e) {
+    var f = e.target.files[0];
+    if (!f) return;
+    f.arrayBuffer().then(function (buf) { return side08Runtime.load(new Uint8Array(buf)); })
+      .then(function (ok) { if (!ok) alert(f.name + ': not a cart'); });
+    e.target.blur();
+  };
+
+  // Gamepads, as the export's shell does: it fills pico8_buttons (held bits).
+  // Standard mapping: d-pad 12-15 or the left stick, A/Y = O, B/X = X, Start = menu.
+  function pollGamepads() {
+    var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    var n = 0;
+    for (var i = 0; i < pads.length; i++) {
+      var p = pads[i];
+      if (!p || !p.connected) continue;
+      var b = function (k) { return p.buttons[k] && p.buttons[k].pressed; };
+      var ax = p.axes[0] || 0, ay = p.axes[1] || 0, bits = 0;
+      if (b(14) || ax < -0.5) bits |= 0x1;
+      if (b(15) || ax > 0.5) bits |= 0x2;
+      if (b(12) || ay < -0.5) bits |= 0x4;
+      if (b(13) || ay > 0.5) bits |= 0x8;
+      if (b(0) || b(3)) bits |= 0x10;
+      if (b(1) || b(2)) bits |= 0x20;
+      if (b(9)) bits |= 0x40;
+      if (n < 8) pico8_buttons[n] = bits;
+      n++;
+    }
+    if (pico8_gamepads.count && !n) pico8_buttons[0] = 0;
+    pico8_gamepads.count = n;
+    requestAnimationFrame(pollGamepads);
+  }
+  requestAnimationFrame(pollGamepads);
+
+  // What the player reports, for whoever looks.
+  setInterval(function () {
+    var s = pico8_state;
+    document.getElementById('b-pause').textContent = s.is_paused ? 'resume' : 'pause';
+    document.getElementById('b-sound').textContent = 'sound: ' + (s.sound_volume > 0 ? 'on' : 'off');
+    document.getElementById('status').textContent =
+      'frame ' + s.frame_number + (s.is_paused ? '  paused' : '') +
+      (s.side08_start_screen ? '  start screen (' + (s.side08_start_screen === 1 ? 'error' : 'shutdown') + ')' : '') +
+      (window.side08Runtime && side08Runtime.module ? '  fps ' + side08Runtime.module._side08_cart_fps() : '') +
+      (s.system_messages && s.system_messages.length ? '\n' + s.system_messages.join('\n') : '');
+  }, 250);
+</script>
+</body>
+</html>
