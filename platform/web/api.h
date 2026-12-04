@@ -318,9 +318,7 @@ SIDE08_API int side08_save_flush(void);
 //   1  the cart failed: an error in its code (syntax or runtime), a cartdata()
 //      key over 64 characters ("cart data id too long") and a fifth cartdata()
 //      key ("too many cart data keys (max 4)", with 0x5e00-0x5eff zeroed and no
-//      save written for it) included. Once the core fix lands; until then the
-//      long key's error is "attempt to call global '__stub'" and the fifth key's
-//      dset() lands in the fourth key's save.
+//      save written for it) included.
 //   2  the cart asked to stop: extcmd("shutdown") (pico8_state.shutdown_requested),
 //      and only that.
 SIDE08_API int side08_start_screen(void);

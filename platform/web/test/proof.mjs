@@ -442,12 +442,21 @@ paused`,
     ],
   },
   {
-    name: 'fivekeys.p8: a fifth cartdata() key is an error',
-    script: 'init\nload test/carts/fivekeys.p8\nstep 3\nstart_screen\nerror',
-    checks: (l) => [
-      [value(l, 'start_screen') === '1', 'start_screen 1'],
-      [value(l, 'error') === 'too\\smany\\scart\\sdata\\skeys\\s(max\\s4)', 'error "too many cart data keys (max 4)"'],
-    ],
+    name: 'fivekeys.p8, longkey.p8: cartdata() keys the core refuses',
+    script: 'init\nload test/carts/fivekeys.p8\nstep 3\nstart_screen\nerror\noutbox\nsave_clear\nload test/carts/longkey.p8\nstep 3\nstart_screen\nerror\noutbox',
+    checks: (l) => {
+      const unesc = (x) => x.replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 's' ? ' ' : c));
+      const saves = values(l, 'save').map((x) => x.split(' '));
+      return [
+        [value(l, 'start_screen', 0) === '1' && value(l, 'error', 0) === 'too\\smany\\scart\\sdata\\skeys\\s(max\\s4)',
+          'fifth key: start_screen 1, "too many cart data keys (max 4)"'],
+        [value(l, 'outbox', 0) === '4' && saves.slice(0, 4).every(([k, t], i) => k === `k${i + 1}` && unesc(t) === saveText([i + 1])),
+          'k1-k4 saved as 1-4 (k4 is 4), nothing under k5'],
+        [value(l, 'start_screen', 1) === '1' && value(l, 'error', 1) === 'cart\\sdata\\sid\\stoo\\slong',
+          'key over 64 characters: start_screen 1, "cart data id too long"'],
+        [value(l, 'outbox', 1) === '0', 'and nothing saved'],
+      ];
+    },
   },
   {
     name: 'menuerr.p8: a step that fails writes no save of its own',
@@ -462,15 +471,21 @@ buttons 0
 step 2
 buttons 0x10
 step 1
-outbox
-buttons 0
-step 1
-start_screen`,
-    checks: (l) => [
-      [values(l, 'step').at(-2) === '2', 'the menu item\'s callback fails: the step returns 2'],
-      [value(l, 'outbox') === '0', 'no save from our check in that step (the cart data may be half done)'],
-      [value(l, 'start_screen') === '1', 'the start screen loads on the next step'],
-    ],
+start_screen
+error
+outbox`,
+    checks: (l) => {
+      const unesc = (x) => x.replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 's' ? ' ' : c));
+      const saves = values(l, 'save');
+      return [
+        [values(l, 'step').at(-1) === '2', 'the menu item\'s callback fails: the step returns 2'],
+        [value(l, 'start_screen') === '1', 'the start screen loads in that step'],
+        [/^Error\\sin\\smain\\sloop:\\s\[string\\s"--\\smenuerr:.*\]:\d+:\\sattempt\\sto\\sindex\\slocal\\s't'\\s\(a\\snil\\svalue\)$/.test(value(l, 'error')),
+          `the core's message (${value(l, 'error')})`],
+        [value(l, 'outbox') === '1' && saves[0].startsWith('side08_menuerr ') && unesc(saves[0].split(' ')[1]) === saveText([7]),
+          'the outbox holds only the core\'s own close-write: the cart\'s 7, nothing zeroed'],
+      ];
+    },
   },
   {
     name: 'frame_drawn and cart_fps, at 30 and 60 fps',
