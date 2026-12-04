@@ -13,9 +13,11 @@ make -C platform/web node        # platform/web/dist/side08.node.js + .wasm
 | `step.mjs` | Plays an input script on a cart, lists each drawn frame's hash, writes chosen frames and moments as PNG |
 | `check.mjs` | Replays a cart and script and compares with the listing kept in `expected/` |
 | `proof.mjs` | The proof: two runs alike, frames by rate, `check.mjs` passing and failing, PNGs decoding |
-| `scripts/` | Input scripts for the repo's test carts |
+| `report.mjs` | A page per cart: side-08's pictures beside a person's pictures of the embed, moment by moment |
+| `report-proof.mjs` | The report's proof, on a test cart |
+| `scripts/` | Input scripts: the repo's test carts, and Woodworm, Moss Moss and Prism Planet (carts outside the repo) |
 | `expected/` | Kept listings (hashes) for those carts and scripts |
-| `lib/` | `stepper.mjs` (the loop and the script), `png.mjs` (encode, decode), `cli.mjs` |
+| `lib/` | `stepper.mjs` (the loop and the script), `png.mjs` (encode, decode), `cli.mjs`, `picture.mjs` (the report's reading of a person's picture) |
 | `out/` | Pictures and the proof's files; not committed |
 
 ## step.mjs
@@ -149,7 +151,12 @@ listing whose cart or script isn't there is skipped (`skip <file>: cart not ther
 checked, or on an error. The kept file holds hashes only: the picture of a frame as it was is the old
 core's, to make by checking it out. A hash that moves is looked at, with its pictures, before `--write` accepts it.
 
-Kept here: the repo's test carts only. Lexaloffle's carts and pictures of them are not committed.
+Kept here: the repo's test carts, and the three carts of the report (Woodworm, Moss Moss, Prism Planet) by their
+`carts:` names, hashes only. The carts and pictures of them are not committed. To check those three as well:
+
+```sh
+SIDE08_CARTS="$HOME/Downloads" node tools/check.mjs
+```
 
 ## proof.mjs
 
@@ -173,6 +180,93 @@ node tools/proof.mjs
 
 `.gitattributes` keeps the kept listings, the scripts (LF) and `.p8` carts byte for byte, as their SHA-256 in the
 headers needs.
+
+## report.mjs: side-08 beside the embed, by eye
+
+The reference is Lexaloffle's own player, as a cart's Embed code gives it. Lexaloffle's terms keep their site for
+people, so **a person plays the embed** in their own browser and takes the pictures. No tool here loads, fetches or
+drives it. The report puts the person's pictures beside side-08's, moment by moment.
+
+```sh
+node tools/report.mjs <cart> <script> [--out dir] [--seed bits]
+SIDE08_CARTS="$HOME/Downloads" node tools/report.mjs --all      # or --all --carts <dir>
+```
+
+- `--out`: the report's folder; default `reports/<cart>/` (`reports/` is not committed). With `--all`: the folder
+  holding one folder per cart, default `reports/`.
+- `--all`: Woodworm (`woodworm.p8.png`), Moss Moss (`moss_moss.p8.png`), Prism Planet (`Prism Planet.p8.png`), found
+  by file name in the carts folders (three deep, as `check.mjs` looks), each with its script
+  `tools/scripts/{woodworm,moss_moss,prism_planet}.txt`; reports in `reports/{woodworm,moss_moss,prism_planet}/`.
+- Exit 2 on an error, or when `--all` finds none of the three.
+
+### The moments and what the person does
+
+A report script is an ordinary `step.mjs` script (the same file `check.mjs` keeps hashes for). Two kinds of comment
+lines carry the words for the person; `step.mjs` ignores them like any comment:
+
+| Line | Meaning |
+| --- | --- |
+| `#: text` | how to reach the next `moment` in the embed, from the moment before (several lines join) |
+| `#! text` | a note for the whole cart, shown at the top of the page |
+
+The moments are screens a person reaches the same way in both players: the title, the first screen of play, a
+named point further on, the pause menu. Each instruction says what to press and roughly how long to wait, and what
+the screen then shows, so the person knows they're there. Neither player can be timed to a frame by a person, and
+both seed their random numbers from the clock: things that move or sparkle differ even where the players agree.
+
+### The folder
+
+```
+reports/<cart>/
+  index.html            the page (inline CSS, relative pictures: opens as a file, nothing fetched)
+  report.json           the same, for tools: per moment its status, the count and the pixels that differ
+  side08/<moment>.png   side-08 at that moment, 4x
+  embed/<moment>.png    THE PERSON'S: the embed at that moment (never written or removed by the tool)
+  diff/<moment>-embed.png   the embed's screen as read, 4x
+  diff/<moment>.png     the pixels that differ: magenta; side-08's frame in dim grey where they agree, 4x
+```
+
+The person saves each picture as `embed/<moment>.png` and runs the report again. Without one, the page shows a
+"take this picture" box with the file name. A picture named for no moment is listed. The page itself says how to
+take the pictures.
+
+### Reading the person's picture
+
+A screenshot of the page is fine: the tool finds the 128x128 screen in it.
+
+- Any PNG a screenshot tool writes (`lib/picture.mjs`: grey, RGB, palette, with alpha, 8 or 16 bits; not interlaced).
+- Each pixel is read as the nearest of PICO-8's 32 screen colours (within a distance of 48), so a black of (0,0,0)
+  against side-08's (2,4,8), or a small colour-profile shift, isn't counted as a difference. Pixels differ when their
+  PICO-8 colours differ.
+- The screen is searched at every whole-number scale k, from the largest that fits down to 1. For each k: the places
+  whose sample points (both sides of side-08's colour changes, and a spread grid) match side-08's frame best, then the
+  one whose blocks match best. It's taken only if (else the page says why and shows the two side by side only):
+  every k x k block is one colour (at most 2 % of the blocks next to a change of colour, and 0.5 % of all, are not);
+  some run of one colour, inside the screen, is narrower than 2k (one screen pixel); 98 % of the pixels are near a
+  PICO-8 colour; and at least half the pixels match side-08. A smoothed picture or one at a scale that isn't a whole
+  number fails the first two.
+- Side-08's frame chooses the place, so a picture of a quite different screen (another moment, an error) isn't
+  aligned: it's shown side by side.
+- A whole screen (2880x1800) at 6x takes several seconds; cropping close to the game screen is quicker.
+
+### report-proof.mjs
+
+```sh
+node tools/report-proof.mjs
+```
+
+On `test/carts/inputtest.p8` with a script of three moments, written to `tools/out/report-proof/`:
+
+1. The report is written; the HTML references only files in its folder that exist, has no script, stylesheet file
+   or CSS `url()`, shows the placeholder for each moment, and carries the instructions and the note, escaped.
+2. A fake picture of the embed from side-08's own frame (black as (0,0,0)), 3x, padded with a border of no PICO-8
+   colour, as RGBA: read at 3x where it was put, 0 pixels differ, and the screen as read is the frame.
+3. The same with 7 pixels changed, 5x, padded otherwise: 7 differ, those 7, and the marked picture is magenta at
+   exactly those.
+4. The moment without a picture keeps its placeholder.
+5. At 2.5x: not aligned, said so, side by side, no difference picture. A file that isn't a PNG: unreadable. A
+   picture named for no moment: listed.
+6. The person's pictures are still there after the report is written again; `readPng` reads what `png.mjs` writes.
 
 ## What the listing can't promise
 

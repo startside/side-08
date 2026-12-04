@@ -51,3 +51,6 @@ platform/libretro/libs/
 platform/libretro/obj/
 .DS_Store
 
+
+# tools/report.mjs: the reports and the person's pictures of the embed (not committed)
+/reports/
