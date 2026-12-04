@@ -241,6 +241,7 @@ Vm::Vm(
         _cleanupDeps(false),
         //_targetFps(30),
         _picoFrameCount(0),
+        _lastInputFrame(0),
         _cartChangeQueued(false),
         _nextCartKey(""),
         _cartLoadError(""),
@@ -346,6 +347,7 @@ bool abortLua;
 
 bool Vm::loadCart(Cart* cart) {
     _picoFrameCount = 0;
+    _lastInputFrame = 0;
 
     _cartdataKeyCount = 0;
     _currentCartdataKey = "";
@@ -800,6 +802,7 @@ void Vm::CloseCart() {
     Logger_Write("resetting state\n");
     _targetFps = 60;
     _picoFrameCount = 0;
+    _lastInputFrame = 0;
 }
 
 void Vm::QueueCartChange(std::string filename){
@@ -1257,7 +1260,14 @@ void Vm::update_buttons() {
         return;
     }
     
-    _input->SetState(inputState.KDown, inputState.KHeld);
+    //btnp repeats by time, not by read: a cart with _draw reads twice a frame
+    int ticks = _picoFrameCount - _lastInputFrame;
+    if (ticks < 0 || ticks > 2) {
+        ticks = 2;
+    }
+    _lastInputFrame = _picoFrameCount;
+
+    _input->SetState(inputState.KDown, inputState.KHeld, ticks);
     if (_memory->drawState.devkitMode) {
         _input->SetMouse(inputState.mouseX, inputState.mouseY, inputState.mouseBtnState);
         _input->SetKeyboard(inputState.KBdown,inputState.KBkey);

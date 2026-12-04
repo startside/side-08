@@ -13,7 +13,7 @@ Input::Input(PicoRam* memory):
     std::fill(_framesHeld, _framesHeld + 8, 0);
 }
 
-void Input::SetState(uint8_t kdown, uint8_t kheld){
+void Input::SetState(uint8_t kdown, uint8_t kheld, uint8_t ticks){
     _currentKDown = kdown;
     _currentKHeld = kheld;
     //key 6 (PAUSE MENU) only fires for one frame, even if held
@@ -27,18 +27,15 @@ void Input::SetState(uint8_t kdown, uint8_t kheld){
         ? 15 
         : _memory->hwState.btnpRepeatDelay;
 
-    if (repeatDelay == 255){
-        return;
-    }
-
     uint8_t repeatInterval = _memory->hwState.btnpRepeatInterval == 0 
         ? 4 
-        : _memory->hwState.btnpRepeatDelay;
+        : _memory->hwState.btnpRepeatInterval;
 
     for (int i = 0; i < 7; i ++) {
         bool down = BITMASK(i) & kheld;
 
-        _framesHeld[i] = down ? _framesHeld[i] + 1 : 0;
+        uint32_t heldBefore = _framesHeld[i];
+        _framesHeld[i] = down ? _framesHeld[i] + ticks : 0;
 
         //update kdown to be true if held for 15 frames, then every 4th after that.
         //from wiki:
@@ -46,10 +43,15 @@ void Input::SetState(uint8_t kdown, uint8_t kheld){
         //the button for 15 frames, it registers as on again for one frame, then 
         //again every four frames after that. The frame counter resets when the 
         //player releases the button. 
+        //from the manual: at 30fps -- double that at 60fps. Counted here in 60ths of a
+        //second: a repeat is due when the time held crosses one of its points
+        auto repeatsBy = [&](uint32_t held) {
+            return held < repeatDelay * 2u ? 0 : (held - repeatDelay * 2u) / (repeatInterval * 2u) + 1;
+        };
 
-        bool repeatPressed = 
-            (_framesHeld[i] == repeatDelay) ||
-            (_framesHeld[i] / repeatDelay >= 1 && _framesHeld[i] % repeatInterval == 0);
+        //255: never repeat
+        bool repeatPressed = repeatDelay != 255 &&
+            repeatsBy(_framesHeld[i]) > repeatsBy(heldBefore);
 
         if (repeatPressed) {
             _currentKDown = _currentKDown | BITMASK(i);

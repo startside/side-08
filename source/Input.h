@@ -8,7 +8,7 @@ class Input{
 	uint8_t _currentKDown;
     uint8_t _currentKHeld;
 
-	uint16_t _framesHeld[8];
+	uint32_t _framesHeld[8]; //in 60ths of a second
 
     int16_t _mouseX;
     int16_t _mouseY;
@@ -18,7 +18,8 @@ class Input{
 	
     public:
     Input(PicoRam* memory);
-    void SetState(uint8_t kdown, uint8_t kheld);
+    //ticks: 60ths of a second since the previous read, 2 being a frame at 30fps
+    void SetState(uint8_t kdown, uint8_t kheld, uint8_t ticks = 2);
     void SetMouse(int16_t mouseX, int16_t mouseY, uint8_t mouseBtnState);
 	
     void SetKeyboard(bool kbdown, std::string kbkey);

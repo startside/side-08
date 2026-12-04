@@ -35,6 +35,7 @@ class Vm {
     int _targetFps;
 
     int _picoFrameCount;
+    int _lastInputFrame;
     //bool _hasUpdate;
     //bool _hasDraw;
 
