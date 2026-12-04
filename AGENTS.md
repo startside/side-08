@@ -18,6 +18,13 @@ anything, even a small fix:
   local path. Brief agents to copy it from the main checkout (`rsync -a ~/Dev/side-08/libs/z8lua/ libs/z8lua/`)
   and never commit it.
 
+## The carts outside the repo
+
+Woodworm, Moss Moss and Prism Planet are not committed (their licences are still to confirm). They live in
+`~/Dev/side-08-carts/`: run the tools with `SIDE08_CARTS=~/Dev/side-08-carts`, and the page target with
+`WOODWORM=~/Dev/side-08-carts/woodworm.p8.png` (the Makefile's default is still `~/Downloads`). Never commit them.
+Carts written for a test go in `test/carts/`.
+
 ## How work lands (no asking, but no shortcuts)
 
 Code is committed and merged **without asking the user** (the user, December 4, 2026). What lets it onto `main`:

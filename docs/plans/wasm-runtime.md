@@ -252,9 +252,9 @@ A cart is in when:
 
 The first three candidates, named by the user on December 4, 2026:
 
-- **Woodworm** (spratt): `~/Downloads/woodworm.p8.png`. Creative Commons, the user says; which one is to confirm.
-- **Moss Moss** (noelcody): `~/Downloads/Moss Moss 1.5/pico8/moss_moss.p8.png`.
-- **Prism Planet** (its author to read on its page): `~/Downloads/Prism Planet 1.3/pico8/Prism Planet.p8.png`.
+- **Woodworm** (spratt): `~/Dev/side-08-carts/woodworm.p8.png`. Creative Commons, the user says; which one is to confirm.
+- **Moss Moss** (noelcody): `~/Dev/side-08-carts/moss_moss.p8.png` (from its itch.io download, 1.5).
+- **Prism Planet** (noelcody, on itch.io; its words still to quote): `~/Dev/side-08-carts/Prism Planet.p8.png` (from its itch.io download, 1.3).
 
 Moss Moss and Prism Planet are "free to circulate but no clear license" (the user, December 4, 2026): in, on their
 authors' words, which are still to quote in `catalogue/README.md` with the page that carries them.

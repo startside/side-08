@@ -114,7 +114,7 @@ In Chrome, in `frame.html` (opaque origin, no storage):
   author's words, before it ships.
   - Woodworm: which Creative Commons licence is still to confirm.
   - Moss Moss and Prism Planet: their authors' words are still to quote.
-  - The carts are not in any repository; they are in `~/Downloads`.
+  - The carts are not in any repository; they are in `~/Dev/side-08-carts/` (`SIDE08_CARTS` points there).
 - **Comparison with the official player.** `tools/report.mjs` writes a page per cart. The reference pictures come
   from each author's PICO-8 export on itch.io, taken by `tools/itch-shots.js` (December 4, 2026; PICO-8 0.2.7):
   - Woodworm: the same as side-08 from the shelf on (0 pixels); the title and the note differ only in the jar's

@@ -128,7 +128,7 @@ A kept listing is `step.mjs`'s listing, in `tools/expected/<cart file name>--<sc
 another pair has that name; a pair's file is found again by its header). Its header names the cart, the script and
 the seed, so it replays by itself.
 
-A cart (or script) outside the repo, such as Woodworm in `~/Downloads`, is named `carts:<file name>`. `check.mjs`
+A cart (or script) outside the repo, such as Woodworm in `~/Dev/side-08-carts/`, is named `carts:<file name>`. `check.mjs`
 looks for it by that name in the carts folders, `--carts <dir>` and the `SIDE08_CARTS` variable (several folders
 joined by `:`; each searched three folders deep), and prefers the file whose SHA-256 is the header's. `--write`
 refuses a file it couldn't find again that way.
@@ -137,7 +137,7 @@ refuses a file it couldn't find again that way.
 node tools/check.mjs --write test/carts/inputtest.p8 tools/scripts/inputtest.txt   # keep (or update) it
 node tools/check.mjs                                     # every kept listing
 node tools/check.mjs tools/expected/inputtest.p8--inputtest.txt
-SIDE08_CARTS=~/Downloads node tools/check.mjs --write ~/Downloads/woodworm.p8.png ~/Downloads/woodworm.txt
+SIDE08_CARTS=~/Dev/side-08-carts node tools/check.mjs --write ~/Dev/side-08-carts/woodworm.p8.png tools/scripts/woodworm.txt
 node tools/check.mjs test/carts/inputtest.p8 tools/scripts/inputtest.txt
 ```
 
@@ -156,7 +156,7 @@ Kept here: the repo's test carts, and the three carts of the report (Woodworm, M
 `carts:` names, hashes only. The carts and pictures of them are not committed. To check those three as well:
 
 ```sh
-SIDE08_CARTS="$HOME/Downloads" node tools/check.mjs
+SIDE08_CARTS="$HOME/Dev/side-08-carts" node tools/check.mjs
 ```
 
 ## proof.mjs
@@ -190,7 +190,7 @@ drives it. The report puts the person's pictures beside side-08's, moment by mom
 
 ```sh
 node tools/report.mjs <cart> <script> [--out dir] [--seed bits]
-SIDE08_CARTS="$HOME/Downloads" node tools/report.mjs --all      # or --all --carts <dir>
+SIDE08_CARTS="$HOME/Dev/side-08-carts" node tools/report.mjs --all      # or --all --carts <dir>
 ```
 
 - `--out`: the report's folder; default `reports/<cart>/` (`reports/` is not committed). With `--all`: the folder
