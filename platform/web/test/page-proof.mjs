@@ -853,6 +853,147 @@ scenario('offscreen: without IntersectionObserver nothing is watched, nothing br
   check(Math.abs(page.rt.steps - 60) <= 1, `${page.rt.steps} steps`);
 });
 
+scenario('offscreen, browser order: the first frame back runs before the observer reports; no burst', async (check) => {
+  const { FakeIO, show } = fakeObserverClass();
+  const infos = [];
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks: { afterStep: [(rt, r, info) => infos.push(info)] }, globals: { IntersectionObserver: FakeIO } });
+  show(page.canvas, true);
+  page.run(0.5);
+  show(page.canvas, false);
+  page.clock.t += 10000; // no animation frames offscreen
+  infos.length = 0;
+  page.frame(1000 / 60); // the rendering update: animation frames first...
+  show(page.canvas, true); // ...then the observer's task
+  check(infos.length === 1 && infos[0].dropped >= 9980, `first frame back: ${infos.length} step, dropped ${infos.map((x) => x.dropped.toFixed(0)).join(',')}`);
+  page.frame(1000 / 60);
+  check(infos.length === 2 && infos[1].dropped === 0, 'the observer report after it drops nothing more');
+  // hidden while offscreen, visible again while still offscreen, then in view later
+  show(page.canvas, false);
+  page.document.hidden = true;
+  page.fire('doc:', 'visibilitychange');
+  page.clock.t += 10000;
+  page.document.hidden = false;
+  page.fire('doc:', 'visibilitychange');
+  page.clock.t += 5000; // still offscreen: no frames
+  infos.length = 0;
+  page.frame(1000 / 60);
+  show(page.canvas, true);
+  check(infos.length === 1, `hidden, visible while offscreen, then back in view: ${infos.length} step, dropped ${infos.map((x) => x.dropped.toFixed(0)).join(',')}`);
+});
+
+scenario('offscreen, same-origin page scrolled: frames went on, nothing dropped on the way back', async (check) => {
+  const { FakeIO, show } = fakeObserverClass();
+  const infos = [];
+  const seen = [];
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks: { afterStep: [(rt, r, info) => infos.push(info)], hidden: [(rt, why) => seen.push(why)] }, globals: { IntersectionObserver: FakeIO } });
+  show(page.canvas, true);
+  page.run(0.5);
+  show(page.canvas, false);
+  infos.length = 0;
+  page.run(1); // frames keep coming
+  show(page.canvas, true);
+  page.run(0.5);
+  check(seen.join() === 'offscreen', 'hidden(offscreen) once');
+  check(Math.abs(infos.length - 90) <= 1 && infos.every((x) => x.dropped === 0), `${infos.length} steps in 1.5 s, nothing dropped`);
+});
+
+scenario('offscreen: the observer report for the watched canvas is found among other entries', async (check) => {
+  const { FakeIO, all } = fakeObserverClass();
+  const seen = [];
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks: { hidden: [(rt, why) => seen.push(why)] }, globals: { IntersectionObserver: FakeIO } });
+  const io = all[0];
+  io.cb([{ target: page.canvas, isIntersecting: false }, { target: { other: 1 }, isIntersecting: true }], io);
+  check(seen.join() === 'offscreen', `the canvas's entry first, another last: ${seen.join()}`);
+  io.cb([{ target: { other: 1 }, isIntersecting: false }], io);
+  check(seen.length === 1, 'an entry for another target alone: nothing');
+  // a canvas the observer refuses (not an Element) is simply not watched
+  class Picky extends FakeIO {
+    observe() {
+      throw new TypeError('not an Element');
+    }
+  }
+  const p2 = await startPage({ cart: cart('seedtest.p8'), globals: { IntersectionObserver: Picky } });
+  p2.run(0.5);
+  check(Math.abs(p2.rt.steps - 30) <= 1, 'observe() throwing: the player runs');
+});
+
+scenario('traps: in a hook, in load(): crashed; while crashed no call into the module; reset gives the held keys again', async (check) => {
+  await quiet(async () => {
+    let trapNext = false;
+    const page = await startPage({
+      cart: cart('inputtest.p8'),
+      hooks: {
+        afterStep: [
+          () => {
+            if (trapNext) {
+              trapNext = false;
+              throw new WebAssembly.RuntimeError('unreachable');
+            }
+          },
+          () => {
+            if (page0 && page0.plain) {
+              page0.plain = false;
+              throw new Error('a plain error');
+            }
+          },
+        ],
+      },
+    });
+    var page0 = { plain: true };
+    page.run(0.3);
+    check(page.rt.crashed === false, 'a plain Error in a hook: not crashed');
+    trapNext = true;
+    page.run(0.1);
+    check(page.rt.crashed === true && /afterStep hook failed: unreachable/.test(page.context.pico8_state.system_messages.join()), `a RuntimeError in a hook: crashed (${page.context.pico8_state.system_messages.at(-1)})`);
+    const n = page.rt.steps;
+    page.run(0.3);
+    check(page.rt.steps === n, 'no step after it');
+    // no call into the module while crashed: input included
+    const m = page.m;
+    const calls = [];
+    const realSet = m._side08_set_buttons;
+    const realKey = m._side08_set_key;
+    m._side08_set_buttons = (b) => (calls.push(`buttons ${b}`), realSet(b));
+    m._side08_set_key = (k) => (calls.push('key'), realKey(k));
+    page.key('keydown', 'KeyZ', 'z'); // held through the reset
+    page.key('keydown', 'KeyA', 'a');
+    page.context.pico8_buttons[0] = 0x2;
+    page.run(0.2);
+    check(calls.length === 0, `crashed: no input call (${calls.join()})`);
+    page.context.pico8_buttons[0] = 0;
+    page.context.Module.pico8Reset();
+    page.run(0.1);
+    check(page.rt.crashed === false && calls[0] === 'buttons 16', `after pico8Reset the held Z is given again: ${calls.join()}`);
+    // a trap in an input call sets crashed and doesn't escape the frame
+    m._side08_set_buttons = () => {
+      throw new WebAssembly.RuntimeError('trap in set_buttons');
+    };
+    let escaped = null;
+    try {
+      page.key('keyup', 'KeyZ', 'z');
+      page.run(0.2);
+    } catch (e) {
+      escaped = e;
+    }
+    check(!escaped && page.rt.crashed === true, `a trap in set_buttons: crashed, nothing escaped (${escaped})`);
+    m._side08_set_buttons = realSet;
+    m._side08_set_key = realKey;
+    // a trap inside load()
+    const realLoad = m._side08_load_cart;
+    m._side08_load_cart = () => {
+      throw new WebAssembly.RuntimeError('trap in load');
+    };
+    await page.rt.load(cart('inputtest.p8')).then(
+      () => check(false, 'load() should reject'),
+      (e) => check(page.rt.crashed === true && /trap in load/.test(String(e)), `a trap in load(): rejects, crashed (${page.context.pico8_state.system_messages.at(-1)})`),
+    );
+    m._side08_load_cart = realLoad;
+    check((await page.rt.load(cart('inputtest.p8'))) === true && page.rt.crashed === false, 'load() again: crashed false');
+    page.run(0.3);
+    check(page.rt.steps > n, 'stepping again');
+  });
+});
+
 // --- run ---------------------------------------------------------------------------
 
 let failed = 0;

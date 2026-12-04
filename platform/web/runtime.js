@@ -124,7 +124,9 @@
 //                            on). On the way back (visible, or the canvas in
 //                            view again) the time away is dropped, not caught
 //                            up: the next step's info.dropped says how much.
-//                            Called while rt.crashed too.
+//                            Called while rt.crashed too. 'offscreen' can come
+//                            before the first step (a canvas below the fold)
+//                            and again for a new Module.canvas out of view.
 //     sound(rt, volume)      pico8ToggleSound(): the new pico8_state.sound_volume.
 //     load(rt, reason)       a cart (re)started: 'load' (the first cart or
 //                            load()), 'reset' (pico8Reset()), 'cart' (the core
@@ -134,10 +136,13 @@
 //   Except beforeFirstStep, hooks pushed later are called too (the arrays are
 //   read at each call). A hook that throws is reported on the console; the
 //   loop goes on.
-//   After a trap (rt.crashed true: a step threw, until pico8Reset() or load()
-//   restarts stepping) the module's memory may be half-written by the step
-//   that threw, and its C state is not to be trusted. No afterStep comes for
-//   that step, and no step follows. Hooks may then, and only then:
+//   After a trap (rt.crashed true: a call into the module threw a wasm trap
+//   (WebAssembly.RuntimeError), in a step, a load, a reset, an input call or
+//   a hook; until pico8Reset() or load() restarts stepping) the module's
+//   memory may be half-written by the call that threw, and its C state is not
+//   to be trusted. No afterStep comes for a step that threw, no step follows,
+//   and the runtime makes no other call into the module (input included).
+//   While crashed, hooks may only:
 //     - read the saves outbox (side08_save_count/key/text, then
 //       side08_save_clear): it holds only what good steps put there (the step
 //       fills it after the core's step, which is where a trap stops);
@@ -187,13 +192,24 @@
   const hooks = (g.side08Hooks = g.side08Hooks || {});
   for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load']) if (!Array.isArray(hooks[k])) hooks[k] = [];
 
+  // A wasm trap, from any realm (the module may come from another).
+  const isTrap = (e) =>
+    !!e && ((g.WebAssembly && e instanceof g.WebAssembly.RuntimeError) || (e.constructor && e.constructor.name === 'RuntimeError'));
+  // The module can't be trusted after a trap: stepping stops until a restart.
+  function crash(e, what) {
+    crashed = true;
+    console.error(`side08: ${what} failed; stepping stops until load() or pico8Reset()`, e);
+    say(`side08: ${what} failed: ` + errText(e));
+  }
+
   const callHooks = (name, ...args) => {
     const out = [];
     for (const fn of hooks[name].slice()) {
       try {
         out.push(fn(rt, ...args));
       } catch (e) {
-        console.error(`side08: ${name} hook failed`, e);
+        if (isTrap(e)) crash(e, `${name} hook`);
+        else console.error(`side08: ${name} hook failed`, e);
         if (name === 'beforeFirstStep') out.push(Promise.reject(e)); // said by start()
       }
     }
@@ -204,7 +220,7 @@
   let m = null; // the side08.js instance
   let cartLoaded = false;
   let started = false; // the loop runs
-  let crashed = false; // a step threw: no stepping until load() or pico8Reset()
+  let crashed = false; // a trap: no call into the module until load() or pico8Reset()
   let dirty = true; // draw at the next animation frame
   let keyBits = 0; // the keyboard's held bits
   let padBits = 0; // the gamepad's
@@ -262,16 +278,24 @@
   }
 
   function loadBytes(bytes) {
-    const r = call(() => {
-      const ptr = m._side08_alloc(bytes.length);
-      heap().set(bytes, ptr);
-      const ok = m._side08_load_cart(ptr, bytes.length);
-      m._side08_free(ptr);
-      return ok;
-    });
+    let r;
+    try {
+      r = call(() => {
+        const ptr = m._side08_alloc(bytes.length);
+        heap().set(bytes, ptr);
+        const ok = m._side08_load_cart(ptr, bytes.length);
+        m._side08_free(ptr);
+        return ok;
+      });
+    } catch (e) {
+      crash(e, 'load');
+      throw e;
+    }
     if (r) {
       cartLoaded = true;
       crashed = false;
+      lastHeld = -1; // given again to the restarted module
+      lastMouse = '';
       syncState();
       dirty = true;
       callHooks('load', 'load');
@@ -321,10 +345,15 @@
 
   // --- input ---
   function pushButtons() {
-    if (!m) return;
+    if (!m || crashed) return;
     const held = (keyBits | padBits | (g.pico8_buttons[0] | 0)) & 0x7f;
     if (held !== lastHeld) {
-      m._side08_set_buttons(held);
+      try {
+        m._side08_set_buttons(held);
+      } catch (e) {
+        crash(e, 'input');
+        return;
+      }
       lastHeld = held;
     }
   }
@@ -442,6 +471,14 @@
     if (!started) return;
     g.requestAnimationFrame(frame);
     const now = g.performance.now();
+    // Back from offscreen: the browser runs this frame before the observer
+    // says the canvas is in view again, so the time away is dropped here, all
+    // but this frame's one step.
+    if (offscreen && now - last > 4 * STEP_MS) {
+      dropped += now - last + acc - STEP_MS;
+      acc = 0;
+      last = now - STEP_MS;
+    }
     acc += now - last;
     last = now;
     pollGamepads();
@@ -461,12 +498,10 @@
       try {
         step(info);
       } catch (e) {
-        crashed = true;
-        console.error('side08: a step failed; stepping stops until load() or pico8Reset()', e);
-        say('side08: step failed: ' + errText(e));
+        crash(e, 'step');
       }
     }
-    if (dirty && cartLoaded) {
+    if (dirty && cartLoaded && !crashed) {
       dirty = false;
       try {
         draw();
@@ -482,23 +517,24 @@
     try {
       call(() => m._side08_reset());
       crashed = false;
+      lastHeld = -1; // given again to the restarted module
+      lastMouse = '';
       syncState();
     } catch (e) {
-      crashed = true;
-      say('side08: reset failed: ' + errText(e));
+      crash(e, 'reset');
       return;
     }
     dirty = true;
     callHooks('load', 'reset');
   }
   function pico8SetPaused(p) {
-    if (!m) return;
+    if (!m || crashed) return;
     call(() => m._side08_set_paused(p ? 1 : 0));
     syncState();
     dirty = true;
   }
   function pico8TogglePaused() {
-    if (!m) return;
+    if (!m || crashed) return;
     call(() => m._side08_toggle_paused());
     syncState();
     dirty = true;
@@ -535,7 +571,7 @@
     return t == null || t === document || t === document.body || t === document.documentElement || t === canvas();
   };
   const devkit = () => {
-    if (!m || !cartLoaded) return false;
+    if (!m || !cartLoaded || crashed) return false;
     const ram = m._side08_ram();
     return (heap()[ram + 0x5f2d] & 1) === 1;
   };
@@ -567,11 +603,16 @@
     }
   }
   function typeKey(ch) {
-    const n = m.lengthBytesUTF8(ch) + 1;
-    const ptr = m._side08_alloc(n);
-    m.stringToUTF8(ch, ptr, n);
-    m._side08_set_key(ptr);
-    m._side08_free(ptr);
+    if (crashed) return;
+    try {
+      const n = m.lengthBytesUTF8(ch) + 1;
+      const ptr = m._side08_alloc(n);
+      m.stringToUTF8(ch, ptr, n);
+      m._side08_set_key(ptr);
+      m._side08_free(ptr);
+    } catch (e) {
+      crash(e, 'input');
+    }
   }
   function releaseAll() {
     keyBits = 0;
@@ -639,9 +680,12 @@
   }
 
   // Back from hidden or offscreen: the time away is dropped, not caught up.
+  // When animation frames went on (a same-origin page scrolled back), there
+  // is nothing to drop.
   function back() {
     if (!started) return;
     const now = g.performance.now();
+    if (now - last < 2 * STEP_MS) return;
     dropped += now - last + acc;
     last = now;
     acc = 0;
@@ -653,12 +697,14 @@
   let watched = null;
   let offscreen = false;
   function watchCanvas() {
+    if (typeof g.IntersectionObserver !== 'function') return;
     const c = canvas();
-    if (typeof g.IntersectionObserver !== 'function' || !c || c === watched) return;
+    if (!c || c === watched) return;
     if (!observer) {
       observer = new g.IntersectionObserver((entries) => {
-        const e = entries[entries.length - 1];
-        if (!e || e.target !== watched) return;
+        const mine = entries.filter((x) => x.target === watched);
+        const e = mine[mine.length - 1];
+        if (!e) return;
         if (!e.isIntersecting && !offscreen) {
           offscreen = true;
           callHooks('hidden', 'offscreen');
@@ -671,7 +717,11 @@
     if (watched) observer.unobserve(watched);
     watched = c;
     offscreen = false;
-    observer.observe(c);
+    try {
+      observer.observe(c);
+    } catch (e) {
+      watched = null; // not an Element: not watched
+    }
   }
 
   // --- start ---
