@@ -99,11 +99,16 @@
         // The export's _cartdat may run past the ROM: its first 32,768 bytes
         // are the ROM (as runtime.js cuts it for a first cart; begin() and
         // load() take bytes whole, a .p8.png longer than that included).
-        var c = Module.side08Cart || (typeof _cartdat !== 'undefined' ? Array.prototype.slice.call(_cartdat, 0, 0x8000) : null);
-        // Once begun, begin() is a load(): its failure is said, not left unhandled.
-        Promise.resolve(side08Runtime.begin(c)).catch(function (err) { pico8_state.system_messages.push('frame: begin: ' + err); });
+        // An empty _cartdat is no cart, as runtime.js has it for a first cart.
+        var dat = typeof _cartdat !== 'undefined' && _cartdat && _cartdat.length ? Array.prototype.slice.call(_cartdat, 0, 0x8000) : null;
+        var c = Module.side08Cart || dat;
+        var p = Promise.resolve(side08Runtime.begin(c));
+        if (!asked) p.catch(function () {}); // the first: start() already says why it failed
+        else p.catch(function (err) { pico8_state.system_messages.push('frame: begin: ' + err); }); // a load(): said
+        asked = true;
       }
     });
+    var asked = false; // begin was sent once already: the next ones are load()s
     // Begun: the module made and the loop started (ready resolved).
     var begun = false;
     side08Runtime.ready.then(function () { begun = true; }, function () {});
@@ -191,7 +196,7 @@
     var s = e.data.side08State;
     document.getElementById('b-pause').textContent = s.is_paused ? 'unpause' : 'pause';
     document.getElementById('b-suspend').textContent = s.side08_suspended ? 'resume' : 'suspend';
-    document.getElementById('b-begin').hidden = !held || s.begun;
+    document.getElementById('b-begin').hidden = !held || s.begun || clicked;
     suspendedNow = !!s.side08_suspended;
     document.getElementById('b-sound').textContent = 'sound: ' + (s.sound_volume > 0 ? 'on' : 'off');
     statusEl.textContent = (s.begun ? '' : 'held  ') + 'frame ' + s.frame_number + '  steps ' + s.steps + (s.is_paused ? '  paused' : '') +
@@ -202,7 +207,8 @@
   });
   function send(what) { frame.contentWindow.postMessage({ side08: what }, '*'); frame.focus(); }
   var suspendedNow = false;
-  document.getElementById('b-begin').onclick = function () { this.hidden = true; send('begin'); };
+  var clicked = false; // the play button stays hidden once clicked, while the frame starts
+  document.getElementById('b-begin').onclick = function () { clicked = true; this.hidden = true; send('begin'); };
   document.getElementById('b-suspend').onclick = function () { send(suspendedNow ? 'resume' : 'suspend'); };
   document.getElementById('b-reset').onclick = function () { send('reset'); };
   document.getElementById('b-pause').onclick = function () { send('pause'); };

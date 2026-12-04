@@ -466,13 +466,15 @@ async function frameSrcdoc(search, extra = {}) {
   const html = readFileSync(path.join(web, 'frame.html'), 'utf8');
   const hostJs = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
   const els = {};
-  const el = (id) => (els[id] ||= { id, textContent: '', srcdoc: '', onclick: null, addEventListener() {}, contentWindow: {} });
+  const sent = [];
+  const el = (id) => (els[id] ||= { id, textContent: '', srcdoc: '', onclick: null, addEventListener() {}, focus() {}, contentWindow: { postMessage: (m) => sent.push(m) } });
+  const hostListeners = [];
   const served = [];
   const host = {
     console, URLSearchParams, URL, btoa, Uint8Array, String, Math, RegExp,
     location: { search, href: 'http://localhost:8000/frame.html', origin: 'http://localhost:8000' },
     document: { getElementById: el, querySelectorAll: () => [] },
-    addEventListener() {},
+    addEventListener: (type, fn) => hostListeners.push([type, fn]),
     fetch: async (url) => {
       served.push(url);
       if (extra[url] != null) return new Response(extra[url]);
@@ -484,7 +486,9 @@ async function frameSrcdoc(search, extra = {}) {
   vm.createContext(host);
   vm.runInContext(hostJs, host);
   for (let i = 0; i < 100 && !el('widget').srcdoc; i++) await new Promise((r) => setTimeout(r, 10));
-  return { srcdoc: el('widget').srcdoc, served, els };
+  // the frame posting its state to the host
+  const post = (data) => hostListeners.forEach(([type, fn]) => type === 'message' && fn({ source: el('widget').contentWindow, data }));
+  return { srcdoc: el('widget').srcdoc, served, els, sent, post };
 }
 
 scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (Node imitates the frame: the opaque origin and the sandbox are proved only in a browser)', async (check, note) => {
@@ -555,6 +559,41 @@ scenario('frame.html ?held=1&cartjs=: an export script whose _cartdat is longer 
   page.fire('win:', 'message', { source: page.context.parent, data: { side08: 'begin' } }); // already begun: a load()
   await later();
   check(st.system_messages.length === 0 && Math.abs(page.m._side08_frame_count()) <= 2, `begin again: the cart loaded again (frame ${page.m._side08_frame_count()})`);
+});
+
+scenario('frame.html ?held=1: the play button stays hidden once clicked; a failed first begin said once; an empty _cartdat is no cart', async (check) => {
+  // the host: click, then a state post from a frame not yet begun
+  const h = await frameSrcdoc('?cart=test/inputtest.p8&held=1');
+  const b = h.els['b-begin'];
+  check(b.hidden === false, 'held: the play button shown');
+  b.onclick.call(b);
+  check(b.hidden === true && h.sent.some((m) => m.side08 === 'begin'), 'clicked: hidden, begin sent');
+  h.post({ side08State: { begun: false, side08_suspended: 0, is_paused: 0, sound_volume: 256, system_messages: [], frame_number: 0, steps: 0 } });
+  check(b.hidden === true, 'a state post before ready (begun false): still hidden');
+  // the frame: a module that can't be made, begin sent once
+  const inner = (srcdoc) => [...srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
+  const scripts = inner(h.srcdoc);
+  const at = scripts.findIndex((x) => /side08Runtime/.test(x) && /side08Start/.test(x));
+  await quiet(async () => {
+    const page = makePage({ scripts: [...scripts.slice(0, at), 'createSide08 = function () { throw new Error("no wasm here"); };', ...scripts.slice(at)] });
+    page.fire('win:', 'message', { source: page.context.parent, data: { side08: 'begin' } });
+    await later();
+    const msgs = page.context.pico8_state.system_messages;
+    check(msgs.length === 1 && /no wasm here/.test(msgs[0]), `a failed first begin: said once (${JSON.stringify(msgs)})`);
+    page.fire('win:', 'message', { source: page.context.parent, data: { side08: 'begin' } }); // a load() now
+    await later();
+    check(msgs.length === 2 && /^frame: begin: /.test(msgs[1]), `a begin after it (a load()): said by the frame (${msgs[1]})`);
+  });
+  // an empty _cartdat
+  const e = await frameSrcdoc('?cartjs=empty.js&held=1', { 'empty.js': "var _cartname = ['none.p8'];\nvar _cartdat = [];\n" });
+  const page = makePage({ scripts: inner(e.srcdoc) });
+  page.fire('win:', 'message', { source: page.context.parent, data: { side08: 'begin' } });
+  for (let i = 0; i < 500 && !page.posted.some((p) => p.side08Saves === 'getAll'); i++) await later();
+  const ask = page.posted.find((p) => p.side08Saves === 'getAll');
+  page.fire('win:', 'message', { source: page.context.parent, data: { side08Saves: 'all', id: ask && ask.id, saves: {} } });
+  await page.rt.ready;
+  page.run(0.3);
+  check(page.context.pico8_state.system_messages.length === 0 && page.rt.steps === 0 && page.m !== null, `an empty _cartdat: begun with no cart, nothing said (${JSON.stringify(page.context.pico8_state.system_messages)})`);
 });
 
 scenario('shell.html and frame.html: ?cartjs= / ?cart= take relative paths on the server only', async (check) => {
@@ -1106,10 +1145,13 @@ const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 function heldFetch() {
   const waiting = {};
   const asked = [];
+  const signals = {};
   return {
     asked,
-    fetch: (url) => {
+    signals,
+    fetch: (url, opts) => {
       asked.push(url);
+      signals[url] = opts && opts.signal;
       return new Promise((r) => (waiting[url] = r));
     },
     release: (url, bytes, status = 200) => waiting[url](new Response(bytes, { status })),
@@ -1363,7 +1405,9 @@ scenario('the first cart overtaken: a fetch that never ends does not hold up the
   for (const mode of ['held', 'auto']) {
     const f = heldFetch(); // never released
     const c = countingHooks();
-    const page = makePage({ module: mode === 'held' ? { side08Start: 'held' } : { side08Cart: 'slow.p8' }, hooks: c.hooks, globals: { fetch: f.fetch } });
+    // held: with AbortController (the fetch is aborted); auto: without (only the race)
+    const globals = { fetch: (url, opts) => f.fetch(url, opts), ...(mode === 'held' ? { AbortController } : {}) };
+    const page = makePage({ module: mode === 'held' ? { side08Start: 'held' } : { side08Cart: 'slow.p8' }, hooks: c.hooks, globals });
     let ready = false;
     const r = mode === 'held' ? page.rt.begin('slow.p8') : page.rt.ready;
     r.then(() => (ready = true));
@@ -1373,6 +1417,9 @@ scenario('the first cart overtaken: a fetch that never ends does not hold up the
     check(ready && c.count('beforeFirstStep') === 1, `${mode}: ready resolved, beforeFirstStep called, the fetch still pending`);
     page.run(1);
     check(Math.abs(page.rt.steps - 60) <= 1 && page.context.pico8_state.system_messages.length === 0, `${mode}: ${page.rt.steps} steps in 1 s; nothing said`);
+    const sig = f.signals['slow.p8'];
+    if (mode === 'held') check(!!sig && sig.aborted === true, `held, AbortController there: the first cart's fetch got a signal, aborted when overtaken (${sig && sig.aborted})`);
+    else check(sig === undefined, 'auto, no AbortController: no signal, the race alone');
   }
 });
 

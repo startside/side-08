@@ -237,7 +237,8 @@
 //               aborted before the bytes load, load() rejects with an
 //               AbortError and loads nothing; aborted after, nothing happens.
 //               Already aborted when called: the AbortError comes first, even
-//               when the module failed. Bytes are taken whole (the 32,768-
+//               when the module failed, except held before begin() (the
+//               begin() error comes first). Bytes are taken whole (the 32,768-
 //               byte cut is _cartdat's only: a .p8.png is longer).
 //     suspend(), resume()  see the loop above.
 //     steps     side08_step() calls that stepped, since the start.
