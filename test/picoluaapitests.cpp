@@ -244,3 +244,78 @@ TEST_CASE("peek with large count") {
   delete input;
   delete stubHost;
 }
+
+TEST_CASE("peek, poke and chr past 8192 values") {
+  // setup
+  PicoRam picoRam;
+  picoRam.Reset();
+  Audio* audio = new Audio(&picoRam);
+  std::string fontdata = get_font_data();
+  Graphics* graphics = new Graphics(fontdata, &picoRam);
+  Input* input = new Input(&picoRam);
+  StubHost* stubHost = new StubHost();
+  Vm* vm = new Vm(stubHost, &picoRam, graphics, input, audio);
+  initPicoApi(&picoRam, graphics, input, vm, audio);
+  lua_State *L = luaL_newstate();
+  luaL_openlibs(L);
+  lua_register(L, "peek", peek);
+  lua_register(L, "poke", poke);
+
+  auto runInt = [&](const char* code) {
+    int result = luaL_dostring(L, code);
+    CHECK_MESSAGE(result == LUA_OK, (result == LUA_OK ? "" : lua_tostring(L, -1)));
+    int val = result == LUA_OK ? (int)lua_tointeger(L, -1) : -1;
+    lua_settop(L, 0);
+    return val;
+  };
+
+  SUBCASE("peek returns more than 8192 values") {
+    for (int i = 0; i < 8704; i++) {
+      picoRam.data[i] = (uint8_t)(i * 7);
+    }
+    CHECK_EQ(runInt("return select('#', peek(0, 8704))"), 8704);
+    CHECK_EQ(runInt("return select(8704, peek(0, 8704))"), (uint8_t)(8703 * 7));
+  }
+
+  SUBCASE("chr of more than 8192 values keeps them all") {
+    for (int i = 0; i < 8704; i++) {
+      picoRam.data[i] = (uint8_t)(i * 7);
+    }
+    CHECK_EQ(runInt("return #chr(peek(0, 8704))"), 8704);
+    CHECK_EQ(runInt("return ord(chr(peek(0, 8704)), 8704)"), (uint8_t)(8703 * 7));
+    CHECK_EQ(runInt("return #chr(peek(0x8001, 0x7fff))"), 0x7fff);
+  }
+
+  SUBCASE("peek reads up to the end of memory and stops there") {
+    // 0x7fff is the largest count a PICO-8 number holds
+    picoRam.data[0xffff] = 0x22;
+    CHECK_EQ(runInt("return select('#', peek(0x8001, 0x7fff))"), 0x7fff);
+    CHECK_EQ(runInt("return select(0x7fff, peek(0x8001, 0x7fff))"), 0x22);
+    CHECK_EQ(runInt("return select('#', peek(0x9000, 0x7fff))"), 0x7000);
+    CHECK_EQ(runInt("return select('#', peek(0xfff0, 100))"), 16);
+    CHECK_EQ(runInt("return select(16, peek(0xfff0, 100))"), 0x22);
+    CHECK_EQ(runInt("return select('#', peek(0xffff, 2))"), 1);
+  }
+
+  SUBCASE("poke writes more than 8192 values") {
+    runInt("local t = {} for i = 1, 9000 do t[i] = i % 256 end poke(0x4300, table.unpack(t))");
+    CHECK_EQ(picoRam.data[0x4300], 1);
+    CHECK_EQ(picoRam.data[0x4300 + 8191], 8192 % 256);
+    CHECK_EQ(picoRam.data[0x4300 + 8999], 9000 % 256);
+  }
+
+  SUBCASE("poke stops at the end of memory") {
+    picoRam.data[0] = 0x55;
+    runInt("poke(0xfffe, 1, 2, 3, 4)");
+    CHECK_EQ(picoRam.data[0xfffe], 1);
+    CHECK_EQ(picoRam.data[0xffff], 2);
+    CHECK_EQ(picoRam.data[0], 0x55);
+  }
+
+  lua_close(L);
+  delete vm;
+  delete audio;
+  delete graphics;
+  delete input;
+  delete stubHost;
+}

@@ -1099,14 +1099,15 @@ int peek(lua_State *L) {
 
     if (numArgs > 1) {
         int tmpNumToReturn = lua_tonumber(L,2);
-        //pico 8 docs say up to 8192 - clamp to this limit
+        //up to the end of memory: a cart may read more than 8192 bytes at once
+        int maxToReturn = 0x10000 - addr;
         if (tmpNumToReturn > 0) {
-            numToReturn = tmpNumToReturn > 8192 ? 8192 : tmpNumToReturn;
+            numToReturn = tmpNumToReturn > maxToReturn ? maxToReturn : tmpNumToReturn;
         }
     }
 
     // Ensure Lua stack has enough space for the values we're about to push
-    lua_checkstack(L, numToReturn);
+    luaL_checkstack(L, numToReturn, "too many values to peek");
 
     for(int i = 0; i < numToReturn; i++) {
         uint8_t val = _vmForLuaApi->vm_peek(addr + i);
@@ -1129,10 +1130,10 @@ int poke(lua_State *L) {
     _vmForLuaApi->vm_poke(dest, val);
 
     if (numArgs > 2) {
-        //pico 8 docs say up to 8192
+        //up to the end of memory: a cart may write more than 8192 bytes at once
         int effectiveNumArgs = numArgs - 2;
-        if (effectiveNumArgs > 8192) {
-            effectiveNumArgs = 8192;
+        if (effectiveNumArgs > 0xffff - dest) {
+            effectiveNumArgs = 0xffff - dest;
         }
         for(int i = 1; i <= effectiveNumArgs; i++) {
             val = lua_tonumber(L, 2 + i);
