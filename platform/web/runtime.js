@@ -114,8 +114,17 @@
 //                              dropped  ms of clock the runtime dropped just
 //                                       before this step (the catch-up cap, a
 //                                       hidden page), 0 almost always.
-//     hidden(rt, reason)     the page is being hidden: reason 'visibilitychange'
-//                            (document.hidden became true) or 'pagehide'.
+//     hidden(rt, reason)     the player is being hidden: reason 'visibilitychange'
+//                            (document.hidden became true), 'pagehide', or
+//                            'offscreen' (the canvas left the viewport, seen by
+//                            an IntersectionObserver where there is one: Chrome
+//                            stops animation frames in an offscreen
+//                            cross-origin frame, a srcdoc frame included,
+//                            without a visibilitychange; elsewhere they may go
+//                            on). On the way back (visible, or the canvas in
+//                            view again) the time away is dropped, not caught
+//                            up: the next step's info.dropped says how much.
+//                            Called while rt.crashed too.
 //     sound(rt, volume)      pico8ToggleSound(): the new pico8_state.sound_volume.
 //     load(rt, reason)       a cart (re)started: 'load' (the first cart or
 //                            load()), 'reset' (pico8Reset()), 'cart' (the core
@@ -125,11 +134,24 @@
 //   Except beforeFirstStep, hooks pushed later are called too (the arrays are
 //   read at each call). A hook that throws is reported on the console; the
 //   loop goes on.
+//   After a trap (rt.crashed true: a step threw, until pico8Reset() or load()
+//   restarts stepping) the module's memory may be half-written by the step
+//   that threw, and its C state is not to be trusted. No afterStep comes for
+//   that step, and no step follows. Hooks may then, and only then:
+//     - read the saves outbox (side08_save_count/key/text, then
+//       side08_save_clear): it holds only what good steps put there (the step
+//       fills it after the core's step, which is where a trap stops);
+//     - read rt.state (pico8_state) and the JS state they keep themselves.
+//   Nothing else: no side08_step, side08_save_flush or side08_save_put, no
+//   side08_audio_fill (play silence), no reading or writing of the cart's memory
+//   (side08_ram, side08_gpio, the frame) to act on it.
 //   rt is window.side08Runtime: { module (the side08.js instance, Module._side08_*),
 //   ready (a promise: resolves once the loop runs, with or without a cart; never
 //   rejects), load(urlOrBytes) (resolves to true when the cart loaded, false
 //   when the bytes are not a cart; rejects when the URL can't be read), steps
-//   (side08_step() calls that stepped, since the start), state (= pico8_state) }.
+//   (side08_step() calls that stepped, since the start), state (= pico8_state),
+//   crashed (read-only: true after a step threw, until pico8Reset() or load()
+//   restarts stepping) }.
 
 (function () {
   'use strict';
@@ -197,6 +219,7 @@
     state,
     load,
   });
+  Object.defineProperty(rt, 'crashed', { get: () => crashed, enumerable: true });
 
   const heap = () => m.HEAPU8; // read again after every call (api.h)
 
@@ -385,6 +408,7 @@
       ctx2d = c.getContext('2d');
       image = ctx2d.createImageData(128, 128);
       ctxCanvas = c;
+      watchCanvas();
     }
     const p = m._side08_frame_rgba();
     image.data.set(heap().subarray(p, p + 128 * 128 * 4));
@@ -595,14 +619,9 @@
       if (document.hidden) {
         releaseAll();
         callHooks('hidden', 'visibilitychange');
-      } else if (started) {
-        // Back: the hidden time is dropped, not caught up.
-        const now = g.performance.now();
-        dropped += now - last + acc;
-        last = now;
-        acc = 0;
-      }
+      } else back();
     });
+    watchCanvas();
     if (g.addEventListener) {
       g.addEventListener('mousemove', onMouseMove);
       g.addEventListener('mouseup', onMouseUp);
@@ -617,6 +636,42 @@
       });
       g.addEventListener('focus', () => (state.has_focus = 1));
     }
+  }
+
+  // Back from hidden or offscreen: the time away is dropped, not caught up.
+  function back() {
+    if (!started) return;
+    const now = g.performance.now();
+    dropped += now - last + acc;
+    last = now;
+    acc = 0;
+  }
+
+  // The canvas out of view: 'offscreen'. Where there is no
+  // IntersectionObserver (Node, old browsers) nothing is watched.
+  let observer = null;
+  let watched = null;
+  let offscreen = false;
+  function watchCanvas() {
+    const c = canvas();
+    if (typeof g.IntersectionObserver !== 'function' || !c || c === watched) return;
+    if (!observer) {
+      observer = new g.IntersectionObserver((entries) => {
+        const e = entries[entries.length - 1];
+        if (!e || e.target !== watched) return;
+        if (!e.isIntersecting && !offscreen) {
+          offscreen = true;
+          callHooks('hidden', 'offscreen');
+        } else if (e.isIntersecting && offscreen) {
+          offscreen = false;
+          back();
+        }
+      });
+    }
+    if (watched) observer.unobserve(watched);
+    watched = c;
+    offscreen = false;
+    observer.observe(c);
   }
 
   // --- start ---

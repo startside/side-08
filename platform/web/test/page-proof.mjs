@@ -751,6 +751,108 @@ scenario('canvas: a new Module.canvas is drawn on', async (check) => {
   check(c2.puts > 0 && page.canvas.puts === before && c2.width === 128, `the new canvas: ${c2.puts} draws, the old one none`);
 });
 
+scenario('rt.crashed: read-only, true after a trap until pico8Reset() / load(); hidden hooks still called', async (check) => {
+  const seen = [];
+  const hooks = { hidden: [(rt, why) => seen.push(`${why}:${rt.crashed}`)] };
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks });
+  const rt = page.rt;
+  page.run(0.3);
+  check(rt.crashed === false, 'false while running');
+  let threw = false;
+  try {
+    rt.crashed = true;
+  } catch (e) {
+    threw = e instanceof TypeError;
+  }
+  check(threw && rt.crashed === false, 'read-only: assigning throws (strict mode), the value stays');
+  const real = page.m._side08_step;
+  page.m._side08_step = () => {
+    throw new Error('trap');
+  };
+  await quiet(async () => page.run(0.2));
+  page.m._side08_step = real;
+  check(rt.crashed === true, 'true after a step threw');
+  page.document.hidden = true;
+  page.fire('doc:', 'visibilitychange');
+  page.document.hidden = false;
+  page.fire('doc:', 'visibilitychange');
+  page.fire('win:', 'pagehide');
+  check(seen.join() === 'visibilitychange:true,pagehide:true', `hidden hooks while crashed: ${seen.join()}`);
+  page.context.Module.pico8Reset();
+  check(rt.crashed === false, 'pico8Reset(): false');
+  page.m._side08_step = () => {
+    throw new Error('trap');
+  };
+  await quiet(async () => page.run(0.2));
+  page.m._side08_step = real;
+  check(rt.crashed === true, 'trapped again');
+  await rt.load(cart('seedtest.p8'));
+  check(rt.crashed === false, 'load(): false');
+  page.run(0.3);
+  check(rt.crashed === false && page.context.pico8_state.side08_start_screen === 0, 'stepping again');
+});
+
+// A stand-in for the browser's IntersectionObserver: the test says what is in view.
+function fakeObserverClass() {
+  const all = [];
+  class FakeIO {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = new Set();
+      all.push(this);
+    }
+    observe(t) {
+      this.targets.add(t);
+    }
+    unobserve(t) {
+      this.targets.delete(t);
+    }
+    disconnect() {
+      this.targets.clear();
+    }
+  }
+  const show = (target, inView) => {
+    for (const io of all) if (io.targets.has(target)) io.cb([{ target, isIntersecting: inView }], io);
+  };
+  return { FakeIO, all, show };
+}
+
+scenario("offscreen: the canvas out of view calls hidden('offscreen') once; back in view, the time away is dropped", async (check) => {
+  const { FakeIO, all, show } = fakeObserverClass();
+  const seen = [];
+  const infos = [];
+  const hooks = { hidden: [(rt, why) => seen.push(why)], afterStep: [(rt, r, info) => infos.push(info)] };
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks, globals: { IntersectionObserver: FakeIO } });
+  check(all.length === 1 && all[0].targets.has(page.canvas), 'the canvas is watched');
+  show(page.canvas, true); // the observer's first report: in view
+  page.run(0.5);
+  check(seen.length === 0, 'in view: no hook');
+  show(page.canvas, false);
+  show(page.canvas, false);
+  check(seen.join() === 'offscreen', `out of view: ${seen.join()}`);
+  page.clock.t += 10000; // offscreen: Chrome gives the frame no animation frames
+  infos.length = 0;
+  show(page.canvas, true);
+  page.frame(1000 / 60);
+  check(infos.length === 1 && infos[0].dropped >= 10000, `back in view: ${infos.length} step, dropped ${infos[0]?.dropped.toFixed(1)} ms (no burst)`);
+  page.run(1);
+  check(Math.abs(infos.length - 61) <= 1, `then 60 a second (${infos.length - 1})`);
+  // a new canvas is watched instead of the old one
+  const c2 = { width: 1, height: 1, style: {}, getContext: () => ({ createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} }) };
+  page.context.Module.canvas = c2;
+  page.run(0.1);
+  check(all[0].targets.has(c2) && !all[0].targets.has(page.canvas), 'a new Module.canvas is watched, the old one no longer');
+  show(page.canvas, false);
+  check(seen.length === 1, 'the old canvas leaving the view does nothing');
+});
+
+scenario('offscreen: without IntersectionObserver nothing is watched, nothing breaks', async (check) => {
+  const page = await startPage({ cart: cart('seedtest.p8') });
+  check(typeof page.context.IntersectionObserver === 'undefined', 'no IntersectionObserver in this page');
+  page.run(1);
+  check(Math.abs(page.rt.steps - 60) <= 1, `${page.rt.steps} steps`);
+});
+
 // --- run ---------------------------------------------------------------------------
 
 let failed = 0;
