@@ -491,6 +491,7 @@ scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (No
   check(srcdoc.length > 800000, `srcdoc written: ${Math.round(srcdoc.length / 1024)} KB; the host fetched ${served.join(', ')}`);
   check(!/<script/.test(srcdoc.replace(/<script>[\s\S]*?<\/script>/g, '')), 'every script inline: no <script src> in the srcdoc');
   const inner = [...srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
+  check(/Module\.side08Cart = \{ base64: "[A-Za-z0-9+/=]+" \}/.test(inner[0]), 'the cart inlined as { base64 }');
   check(inner.length >= 4, `${inner.length} inline scripts: setup, side08.single.js, runtime.js, the bridge, and the sound's and saves.js`);
   // The frame: the fake page, fetch forbidden (it throws), no createSide08 given.
   const page = makePage({ scripts: inner });
@@ -505,6 +506,33 @@ scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (No
   const st = page.posted.at(-1)?.side08State;
   check(st && Math.abs(st.frame_number - 60) <= 1 && st.is_paused === 0, `the bridge posts the state: ${JSON.stringify(st)}`);
   note('NOT proved here: the opaque origin, the sandbox, the absence of storage and fetch in a real frame; Node only runs the srcdoc\'s scripts with fetch removed. Those are proved in a browser.');
+});
+
+scenario('frame.html ?held=1: nothing runs in the frame until the host sends begin; suspend and resume by message', async (check, note) => {
+  const { srcdoc } = await frameSrcdoc('?cart=test/inputtest.p8&held=1');
+  const inner = [...srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
+  check(/Module\.side08Start = "held"/.test(inner[0]), "the setup holds it: Module.side08Start = 'held'");
+  const page = makePage({ scripts: inner });
+  const send = (what) => page.fire('win:', 'message', { source: page.context.parent, data: { side08: what } });
+  await later();
+  page.run(0.5);
+  check(page.m === null && page.rt.steps === 0 && !page.posted.some((p) => p.side08Saves), 'held: no module, no step, saves.js asked nothing');
+  note(`audio.js's own animation-frame watch asks frames while held (${page.raf.asked} here): audio.js is agent K's (widget-feedback.md, point 2)`);
+  send('begin');
+  for (let i = 0; i < 500 && !page.posted.some((p) => p.side08Saves === 'getAll'); i++) await later();
+  const ask = page.posted.find((p) => p.side08Saves === 'getAll');
+  page.fire('win:', 'message', { source: page.context.parent, data: { side08Saves: 'all', id: ask && ask.id, saves: {} } });
+  await page.rt.ready;
+  page.run(1);
+  check(Math.abs(page.rt.steps - 60) <= 1, `begin: ${page.rt.steps} steps in 1 s`);
+  send('suspend');
+  page.run(1);
+  page.intervals.forEach((fn) => fn());
+  const st = page.posted.at(-1)?.side08State;
+  check(Math.abs(page.rt.steps - 60) <= 1 && st && st.side08_suspended === 1 && st.begun === true, `suspend: no step (${page.rt.steps}); the bridge posts side08_suspended ${st && st.side08_suspended}`);
+  send('resume');
+  page.run(1);
+  check(Math.abs(page.rt.steps - 120) <= 1, `resume: ${page.rt.steps} steps`);
 });
 
 scenario('shell.html and frame.html: ?cartjs= / ?cart= take relative paths on the server only', async (check) => {
