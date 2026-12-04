@@ -124,8 +124,8 @@ TEST_CASE("Pause menu exit items") {
         vm->Step();
 
         //continue, plain, masked, reset cart: the top border at y 41, the menu at x 23, the
-        //labels at x 31, one row every 10 from y 46; "plain" ends at x 50, the " 1" a label
-        //change adds is drawn at x 51 to 58, on the plain row (y 56 to 60)
+        //labels at x 31 (4 px a character), one row every 10 from y 46; "plain" ends at x 50; a
+        //label change adds " 1": a blank at x 51 to 54, then the "1" at x 55 to 57, on the plain row (y 56 to 60)
         CHECK(graphics->pget(60, 41) == 7);
         auto litAfterPlain = [&]() {
             int lit = 0;
