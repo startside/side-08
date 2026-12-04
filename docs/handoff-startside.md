@@ -108,9 +108,10 @@ Your seven points, answered as `docs/plans/widget-feedback.md` plans them. **Lan
   without a callback keeps the callback.
 
 **Still to come, and how it affects you:**
-- **The ▶ click and the sound.** Today the sound's context is made when `begin()`'s first hook arrives, after the
-  wasm compiled, not within the click. Chrome accepts that. Safari may keep the sound suspended until the next tap.
-  A signal from `begin()` itself is next on side-08's side, so the context is made within the click.
+- **The ▶ click and the sound: done, untested in Safari.** `begin()` now calls a `begin` hook synchronously, before
+  anything is loaded, and `audio.js` makes and resumes its sound there, inside your ▶ click. Nothing plays until the
+  cart runs. If the player then fails to start, that sound is closed. A script of yours can use the same hook
+  (`side08Hooks.begin`).
 - **Browser checks:** held until ▶, no animation frames behind a cover, resume with sound, eject during a pending
   start, Tab leaving Woodworm. Chrome first, then Firefox and Safari.
 - **Dank Tomb: fixed.** It errored a few seconds into the tomb (`field 'qj' (a nil value)`): side-08's Lua answered

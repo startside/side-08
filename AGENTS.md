@@ -25,7 +25,7 @@ Planet (licences still to confirm), and more carts from their authors' GitHub re
 with its sources and licence evidence in a `README.md` (the folder's own, `priority-carts/`, `popular-carts/`). Kept
 listings in `tools/expected/` cover the ones that load (most with `tools/scripts/smoke.txt`); carts split into
 `#include` files (Elephant, Celeste Classic 2, POOM, Driftmania) don't load as they are. A cart's presence there is not catalogue admission. For all of them run the tools with `SIDE08_CARTS=~/Dev/side-08-carts`, and the page target with
-`WOODWORM=~/Dev/side-08-carts/woodworm.p8.png` (the Makefile's default is still `~/Downloads`). Never commit them.
+`WOODWORM=~/Dev/side-08-carts/woodworm.p8.png` (the Makefile's and the proofs' default). Never commit them.
 Carts written for a test go in `test/carts/`.
 
 ## How work lands (no asking, but no shortcuts)
