@@ -179,6 +179,25 @@ int main(int argc, char** argv) {
             out("outbox " + std::to_string(n));
         } else if (c == "save_clear") {
             side08_save_clear();
+        } else if (c == "host_quit") {
+            side08_set_host_quit((int)num(arg(1)));
+        } else if (c == "host_fullscreen") {
+            side08_set_host_fullscreen((int)num(arg(1)));
+        } else if (c == "fullscreen") {
+            side08_set_fullscreen((int)num(arg(1)));
+        } else if (c == "joysticks") {
+            side08_set_joysticks((int)num(arg(1)));
+        } else if (c == "set_sound") {
+            side08_set_sound((int)num(arg(1)));
+        } else if (c == "set_volume") {
+            side08_set_volume((int)num(arg(1)));
+        } else if (c == "sound") {
+            out("sound " + std::to_string(side08_sound()) + " " + std::to_string(side08_volume()));
+        } else if (c == "menu_events") {
+            out("menu_events " + std::to_string(side08_menu_events()));
+        } else if (c == "pixel") {
+            const uint8_t* p = side08_frame_indexed();
+            out("pixel " + arg(1) + " " + arg(2) + " " + std::to_string(p[num(arg(2)) * 128 + num(arg(1))]));
         } else if (c == "start_screen") {
             out("start_screen " + std::to_string(side08_start_screen()));
         } else if (c == "error") {

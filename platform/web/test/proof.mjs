@@ -281,6 +281,84 @@ frame`,
     },
   },
   {
+    name: 'pausemenu.p8: the pause menu\'s colours, the host\'s QUIT and FULLSCREEN, the sound settings',
+    script: `init
+sound
+menu_events
+load test/carts/pausemenu.p8
+poke 0x5f80 8
+step 4
+pixel 10 100
+set_paused 1
+step 2
+pixel 10 100
+pixel 10 10
+pixel 100 70
+pixel 100 50
+pixel 24 48
+pixel 100 44
+set_paused 0
+pixel 100 70
+host_quit 1
+set_paused 1
+step 2
+pixel 100 44
+DOWN
+DOWN
+DOWN
+X
+menu_events
+menu_events
+paused
+set_paused 0
+host_fullscreen 1
+set_paused 1
+step 2
+DOWN
+O
+pixel 100 40
+DOWN
+DOWN
+O
+menu_events
+UP
+UP
+O
+menu_events
+sound
+DOWN
+LEFT
+menu_events
+sound
+set_sound 1
+set_volume 3
+menu_events
+sound
+set_volume 99
+sound`.replace(/^(DOWN|UP|LEFT|O|X)$/gm, (k) => `buttons ${{ DOWN: 8, UP: 4, LEFT: 1, O: 16, X: 32 }[k]}\nstep 2\nbuttons 0\nstep 2`),
+    checks: (l) => {
+      const px = values(l, 'pixel');
+      const ev = values(l, 'menu_events');
+      const snd = values(l, 'sound');
+      return [
+        [snd[0] === '1 8' && ev[0] === '0', 'after init: sound on, volume 8 (of 8), no event'],
+        [px[0] === '10 100 8' && px[1] === '10 100 8' && px[2] === '10 10 1',
+          'around the menu, the cart\'s screen with its screen palette (7 shown as 8)'],
+        [px[3] === '100 70 1' && px[4] === '100 50 0', 'under the menu, darkened: 8 to dark blue, 1 to black'],
+        [px[5] === '24 48 7' && px[6] !== '100 44 7', 'continue, options, reset cart: the frame from y 48'],
+        [px[7] === '100 70 8', 'closed: the cart\'s screen back'],
+        [px[8] === '100 44 7', 'QUIT shown when the host handles it: 4 items, the frame from y 44'],
+        [ev[1] === '1' && ev[2] === '0' && value(l, 'paused') === '1', 'QUIT chosen: an event, once; the menu stays open'],
+        [px[9] === '100 40 7', 'FULLSCREEN shown in OPTIONS when the host handles it: 5 items, the frame from y 40'],
+        [ev[3] === '2', 'FULLSCREEN chosen: an event'],
+        [ev[4] === '4' && snd[1] === '0 8', 'O on SOUND: sound off, an event'],
+        [ev[5] === '4' && snd[2] === '0 7', 'left on VOLUME: one step down, an event'],
+        [ev[6] === '0' && snd[3] === '1 3', 'the host\'s own set: no event'],
+        [snd[4] === '1 8', 'a volume over 8 is 8'],
+      ];
+    },
+  },
+  {
     name: 'inputtest.p8: closing always closes, even when the cart pokes 0x5f30 while paused',
     script: `init
 load test/carts/inputtest.p8

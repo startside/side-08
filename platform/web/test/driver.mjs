@@ -34,6 +34,12 @@
 //   save_clear              side08_save_clear
 //   start_screen            side08_start_screen              -> start_screen <n>
 //   error                   side08_error                     -> error <s>
+//   host_quit <n> / host_fullscreen <n> / fullscreen <n> / joysticks <n>
+//                           side08_set_host_quit, _host_fullscreen, _fullscreen, _joysticks
+//   set_sound <n> / set_volume <n>  side08_set_sound / side08_set_volume
+//   sound                   side08_sound, side08_volume      -> sound <on> <steps>
+//   menu_events             side08_menu_events               -> menu_events <bits>
+//   pixel <x> <y>           side08_frame_indexed()[y*128+x]  -> pixel <x> <y> <colour>
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -162,6 +168,19 @@ export function run(m, script, root) {
         break;
       }
       case 'save_clear': m._side08_save_clear(); break;
+      case 'host_quit': m._side08_set_host_quit(num(a1)); break;
+      case 'host_fullscreen': m._side08_set_host_fullscreen(num(a1)); break;
+      case 'fullscreen': m._side08_set_fullscreen(num(a1)); break;
+      case 'joysticks': m._side08_set_joysticks(num(a1)); break;
+      case 'set_sound': m._side08_set_sound(num(a1)); break;
+      case 'set_volume': m._side08_set_volume(num(a1)); break;
+      case 'sound': out(`sound ${m._side08_sound()} ${m._side08_volume()}`); break;
+      case 'menu_events': out(`menu_events ${m._side08_menu_events()}`); break;
+      case 'pixel': {
+        const p = m._side08_frame_indexed();
+        out(`pixel ${a1} ${a2} ${heap()[p + num(a2) * 128 + num(a1)]}`);
+        break;
+      }
       case 'start_screen': out(`start_screen ${m._side08_start_screen()}`); break;
       case 'error': out(`error ${escape(m.UTF8ToString(m._side08_error()))}`); break;
       default: throw new Error(`unknown command: ${c}`);
