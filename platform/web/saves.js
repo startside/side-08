@@ -28,6 +28,19 @@
 //                       for ever).
 //   };
 //
+// What the page's store must guarantee (a page may hold several copies of the
+// player, each with its own runtime and its own put()s):
+//   - getAll() returns every key that any put() has written, from every copy
+//     of the player, on any page, not only this one's.
+//   - Keep one record per key, and list the saves by reading those records (a
+//     key prefix, a store or a table of their own). Don't keep a separate list
+//     of keys that each copy reads, changes and writes back: two copies writing
+//     at once each read the list without the other's key, and the last write
+//     drops one of them (found with two copies on one page).
+//   - Two copies of the same cart write the same key: the last put() wins, a
+//     whole text at a time (never part of one). That is enough: side-08 never
+//     merges two texts.
+//
 // Without them: IndexedDB, our own store (database "side08", object store
 // "saves", the key is the cartdata key, the value the text), read whole before
 // the first step too (10 s at most). Each write checks, in its transaction, that
@@ -56,8 +69,10 @@
 //     second is written when the second is up (at the first step after it).
 //   - At once, every key waiting: when the cart pauses (pico8_state.is_paused
 //     becomes 1), when the page is hidden (visibilitychange; side08_save_flush
-//     first), and when a cart (re)starts (the load hook: what the closing cart
-//     left is written before the new one runs).
+//     first), when the runtime is suspended (side08Runtime.suspend(): the
+//     suspend hook, as for hidden; nothing more at resume), and when a cart
+//     (re)starts (the load hook: what the closing cart left is written before
+//     the new one runs).
 //   - pagehide: the same, as a last try. A store that answers later (IndexedDB,
 //     a page across a frame, a put returning a promise) may not finish once the
 //     page is gone: what was written at the last visibilitychange is what is
@@ -173,7 +188,7 @@
 
   // --- hooks ---------------------------------------------------------------------
   const hooks = (g.side08Hooks = g.side08Hooks || {});
-  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load']) if (!Array.isArray(hooks[k])) hooks[k] = [];
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume']) if (!Array.isArray(hooks[k])) hooks[k] = [];
   // runtime.js replaces this push once the first step has begun: too late to
   // read the saves before the cart's cartdata(), so saves.js stays off.
   const tooLate = hooks.beforeFirstStep.push !== Array.prototype.push;
@@ -646,5 +661,6 @@
   hooks.beforeFirstStep.push(begin);
   hooks.afterStep.push(afterStep);
   hooks.hidden.push(hidden);
+  hooks.suspend.push(hidden); // side08Runtime.suspend(): the same as hidden
   hooks.load.push(load);
 })();

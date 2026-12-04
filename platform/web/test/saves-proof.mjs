@@ -890,6 +890,96 @@ if (existsSync(WOODWORM)) {
   });
 }
 
+scenario('suspend (side08Runtime.suspend()) writes every key waiting at once, as hidden; nothing more at resume', async (check) => {
+  const store = pageSaves();
+  const page = await savetest({ side08Saves: store.fns }, 1);
+  await page.run(1.5);
+  await page.run(0.3); // a write is due within the second: the latest text waits
+  const n0 = store.puts.length;
+  check(Object.keys(page.rt.saves.pending()).length === 1, `a key waiting for its second (${Object.keys(page.rt.saves.pending()).join(', ')})`);
+  page.rt.suspend();
+  check(store.puts.length === n0 + 1 && store.puts.at(-1).key === KEY && store.puts.at(-1).text === page.coreText(), `suspend(): written at once (${store.puts.length - n0} write), the core's text, ${Math.round(page.clock.t - store.puts.at(-2).t)} ms after the last write`);
+  check(Object.keys(page.rt.saves.pending()).length === 0, 'nothing left waiting');
+  await page.run(2);
+  check(store.puts.length === n0 + 1, 'suspended 2 s: no step, nothing more written');
+  page.rt.resume();
+  check(store.puts.length === n0 + 1, 'resume(): nothing written by it');
+  await page.run(1.2);
+  check(store.puts.length >= n0 + 2 && store.puts.at(-1).text !== store.puts[n0].text, `then the cart's changes are written again, once a second (${store.puts.length - n0 - 1} more)`);
+});
+
+// Two copies of the player (two runtimes, as two frames on one page) over one
+// host store whose put() answers later. Copy A's cart writes KEY, copy B's
+// KEY + '2'; their first writes are in flight together.
+const later = (ms) => new Promise((r) => setTimeout(r, ms));
+// One record per key, the saves listed by reading the records.
+function recordHost() {
+  const records = new Map();
+  const host = { records, inFlight: 0, most: 0 };
+  host.fns = () => ({
+    getAll: async () => (await later(1), Object.fromEntries(records)),
+    put: async (key, text) => {
+      host.most = Math.max(host.most, ++host.inFlight);
+      await later(5);
+      records.set(key, text);
+      host.inFlight--;
+    },
+  });
+  return host;
+}
+// A shared list of keys, read, changed and written back by each put().
+function listHost() {
+  const records = new Map();
+  const host = { records, list: '[]' };
+  host.fns = () => ({
+    getAll: async () => {
+      await later(1);
+      return Object.fromEntries(JSON.parse(host.list).map((k) => [k, records.get(k)]));
+    },
+    put: async (key, text) => {
+      const keys = JSON.parse(host.list);
+      await later(5);
+      records.set(key, text);
+      if (!keys.includes(key)) keys.push(key);
+      host.list = JSON.stringify(keys);
+    },
+  });
+  return host;
+}
+async function twoCopies(host) {
+  const a = await savetest({ side08Saves: host.fns() }, 2); // dset(3, 7): KEY
+  const b = await savetest({ side08Saves: host.fns() }, 3); // cartdata("side08_savetest2"), dset(0, 9)
+  for (let i = 0; i < 90; i++) {
+    a.frame(1000 / 60);
+    b.frame(1000 / 60);
+    await new Promise((r) => setImmediate(r));
+  }
+  await a.rt.saves.flush();
+  await b.rt.saves.flush();
+  return { a, b, all: await host.fns().getAll() };
+}
+
+scenario('two copies on one page, a host keeping one record per key: getAll gives both keys back', async (check) => {
+  const host = recordHost();
+  const { a, b, all } = await twoCopies(host);
+  check(a.rt.saves.writes >= 1 && b.rt.saves.writes >= 1 && host.most === 2, `copy A wrote ${a.rt.saves.writes}, copy B ${b.rt.saves.writes}; ${host.most} puts in flight together`);
+  check(all[KEY] != null && numberOf(all[KEY], 3) === 7, `getAll: ${KEY} (dget(3) = ${all[KEY] && numberOf(all[KEY], 3)})`);
+  check(all[KEY + '2'] != null && numberOf(all[KEY + '2'], 0) === 9, `getAll: ${KEY}2 (dget(0) = ${all[KEY + '2'] && numberOf(all[KEY + '2'], 0)})`);
+  // a third copy, as after a reload, reads copy A's save
+  const c = await savetest({ side08Saves: host.fns() }, 0);
+  await c.run(0.2);
+  check(numberOf(c.coreText(), 3) === 7, `a third copy reads copy A's save: dget(3) = ${numberOf(c.coreText(), 3)}`);
+});
+
+scenario('for contrast (saves.js\'s header): a host keeping a shared list of keys, read-modified-written by each copy, loses one', async (check) => {
+  const host = listHost();
+  const { a, b, all } = await twoCopies(host);
+  check(a.rt.saves.writes >= 1 && b.rt.saves.writes >= 1 && a.rt.saves.failures === 0 && b.rt.saves.failures === 0, `copy A wrote ${a.rt.saves.writes}, copy B ${b.rt.saves.writes}, no put failed`);
+  check(host.records.has(KEY) && host.records.has(KEY + '2'), 'both records were written');
+  const keys = Object.keys(all);
+  check(keys.length === 1, `but the list kept ${keys.length} key (${keys.join(', ')}): getAll loses the other`);
+});
+
 // --- run ---------------------------------------------------------------------------
 let failed = 0;
 for (const s of scenarios) {
