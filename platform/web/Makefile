@@ -105,7 +105,7 @@ proof: all
 # The page (agent D): copied next to the builds, so dist/ serves as it is.
 PAGE_FILES := runtime.js audio.js worklet.js shell.html frame.html
 PAGE_FILES += saves.js
-WOODWORM   ?= $(HOME)/Downloads/woodworm.p8.png
+WOODWORM   ?= $(HOME)/Dev/side-08-carts/woodworm.p8.png
 
 page: wasm single $(addprefix $(DIST)/,$(PAGE_FILES))
 	@if [ -f "$(WOODWORM)" ]; then \
