@@ -7,6 +7,8 @@ anything, even a small fix:
   Lexaloffle's site.
 - [`docs/plans/wasm-runtime-agents.md`](docs/plans/wasm-runtime-agents.md): who builds what, and how work lands.
 - [`docs/handoff-startside.md`](docs/handoff-startside.md): what exists now, what was proved, what is left.
+- [`docs/handoff-agents.md`](docs/handoff-agents.md): for the next lead and its agents: where things stand, the open
+  work in order, and the traps we fell into.
 
 ## Roles
 
