@@ -13,7 +13,7 @@ landed. It writes no code. Eight agents do the building, up to four at a time.
 lane 1   A1 gate ─▶ A2 the C side ─┬─▶ D page ─┬─▶ F sound ─┬─▶ H compare ─▶ one agent per difference
 lane 2   B core, three changes ────┘           └─▶ G saves ─┤
 lane 3                             └─▶ E stepper ───────────┤
-lane 4   C export: starts when an export is here ───────────┘
+lane 4   C export: only if a reference a tool may drive comes
 ```
 
 Three rules decide the order:
@@ -34,12 +34,12 @@ Three rules decide the order:
 | **A1 gate** | 1, first half | the plan is on `main` | `platform/web/Makefile`, `api.cpp`, `webhost.cpp` (from `test/stubhost.cpp`) | Node loads `side08.wasm`, loads a test cart, steps 60 times, and the frame's hash equals the native build's |
 | **A2 the C side** | 1, the rest, and the C++ of 2, 3, 4 | A1 (the same agent, a second brief) | the same files, `platform/web/api.h`, test carts | Native and in Node: the seed holds through a reset; a 30 fps cart's `time()` is 1 after 60 steps and it counts every press, one landing on an empty step included; the menu bit toggles the pause menu once; a save's text goes in before the first step and comes back the same; the sound fills any number of samples asked |
 | **B core** | 2's core changes | the plan is on `main` | `source/`, `test/` | `make tests` passes with a new test for each: a 32,768-byte ROM loads (`Cart(bytes, size)`); `extcmd("reset")` and "reset cart" restart a cart loaded from memory; the two exit items are hidden for a host with no cart list |
-| **C export** | the reference, and 5's first check | an official export is on this Mac | the reference section of `wasm-runtime.md` | Written there: where an export sets `_cartname` and `_cartdat`; whether the official player's clock can be held frame by frame; what its IndexedDB store holds |
+| **C export** | the reference, and 5's frame by frame check | a reference a tool may drive is here: a cart exported by PICO-8, or Lexaloffle's leave for the embed | the reference section of `wasm-runtime.md` | Written there: where an export sets `_cartname` and `_cartdat`; whether the official player's clock can be held frame by frame; what its IndexedDB store holds |
 | **D page** | 2 | A2 and B | `platform/web/runtime.js`, `shell.html` | In Node, with a clock it is handed: sixty steps a second whether the display draws 50, 60 or 120 frames. In a browser: Woodworm starts from `_cartdat` and from its `.p8.png`, the shell's buttons and the pause menu's |
 | **E stepper** | 5, side-08's half | A2 | `tools/` | Node plays an input script on `side08.wasm` and lists each drawn frame's hash, and writes any frame as a picture; two runs give the same list |
 | **F sound** | 3 | D | `platform/web/audio.js`, `worklet.js` | In Node, with a clock it is handed: the queue holds its 100 ms over ten minutes at 59.94 and at 60 steps a second. In a browser: five minutes of Woodworm, the queue never dry |
 | **G saves** | 4 | D | `platform/web/saves.js` | In Node: a page function that answers late is awaited before the first step; a cart saving on every frame writes once a second. In a browser: Woodworm's progress survives a reload, with the page's functions and with IndexedDB |
-| **H compare** | 5, the official half | C, D, E | `tools/` | The official export compared with itself over two runs gives no difference; then a report per cart, with pictures: both players side by side at set moments, each differing frame with its difference marked; side-08's hashes kept in `tools/expected/` for later changes |
+| **H compare** | 5 | D, E | `tools/` | A report per cart: side-08's pictures at the cart's listed moments, with a place for the pictures a person takes of the embed at the same moments; side-08's hashes kept in `tools/expected/` for later changes. Frame by frame, with each differing frame marked, only after C |
 
 `runtime.js` is D's. It calls sound and saves through two lines D leaves in the loop (after each step, when the page
 is hidden), so F and G add their own files and don't edit D's.
@@ -96,10 +96,12 @@ F and G land one after the other, F first; G's proof runs again on top of F.
 
 ## What waits on the user
 
-- **An official export.** The plan's reference was read from one (PICO-8 0.2.6b); none is on this Mac now. C and H
-  need it. Everything else goes ahead without.
-- **The catalogue's carts.** A person reads each cart's licence on its page and downloads the file (no script of
-  ours reaches Lexaloffle's site), and makes its official export with PICO-8 for H.
+- **The reference, played by a person.** It is Lexaloffle's embed (the user, December 4, 2026), and their terms keep
+  it for people: for each cart, a person plays it in their browser and takes the pictures H's report has a place for.
+- **A reference a tool may drive**, for the frame by frame comparison: a cart exported by PICO-8, or Lexaloffle's
+  leave to drive the embed. Without one, C doesn't start and the comparison stays by eye.
+- **The catalogue's carts.** A person reads each cart's licence, or its author's words, on its page and downloads
+  the file: no script of ours reaches Lexaloffle's site.
 - **What only a person can check**: playing Woodworm (D), the music in time by ear (F). The work lands on what the
   proofs show, and these are listed as not checked until the user has tried.
 - **Anything sent to fake-08.** Each proposal needs the user's yes.

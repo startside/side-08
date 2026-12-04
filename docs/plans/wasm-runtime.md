@@ -154,27 +154,32 @@ Each one ends on something that can be shown.
    `pico8_gpio` both ways. **Proof:** Woodworm's progress survives a reload on a page that supplies the two
    functions, one that answers late included, with nothing written to IndexedDB, and on a page that doesn't; a test
    cart that saves on every frame writes once a second, and reads back the numbers it saved.
-5. **How close to the original.** `tools/compare.mjs` drives the official export and side-08 with one input script
-   and lists the frames that differ. Both players seed from the clock, so the tool plays a copy of each cart whose
-   code starts with `srand(0)`, made for the comparison and never shipped; a cart that calls `srand` itself later
-   keeps its own. side-08 is stepped by the tool. The official player runs its own loop in real time and has no
-   step, so the tool holds its clock (`requestAnimationFrame` and the time the page reads), sets `pico8_buttons`
-   before each frame it grants and reads the canvas after: an input a frame late and every frame after it differs,
-   for a cart the core plays right. Frames are paired as drawn: a 30 fps cart draws on every other step of side-08.
-   Whether the official player can be held this way is the first thing this phase checks. Differences are fixed in
+5. **How close to the original.** The reference is Lexaloffle's own player as a cart's Embed code gives it (the
+   user, December 4, 2026: "we'll use the embed as reference"): the player Startside's first PICO-8 widget shows.
+   Lexaloffle's terms keep their site for people, not for automated systems, so **a person plays the reference**, in
+   their own browser. No tool of ours loads it or drives it, unless Lexaloffle allows it. Differences are fixed in
    the core, each with a test in `test/`.
-   - **The report is made to be looked at.** One page per cart (`reports/<cart>/index.html`, not committed): both
-     players' pictures side by side at set moments (the title, one every few seconds of the script, the last frame),
-     there even when nothing differs; and for each frame that differs, the two pictures and a third marking the
-     pixels that differ, with the frame's number and the inputs so far. A picture is the 128 × 128 frame, enlarged
-     without smoothing.
+   - **By eye, with pictures.** Each cart has a short list of moments a person reaches the same way in both players
+     (the title, the first screen of play, a named point further on). The person plays the embed and takes a picture
+     at each; the tool takes side-08's at the same moments. One page per cart (`reports/<cart>/index.html`, not
+     committed) puts them side by side.
+   - **Frame by frame, where a tool may drive the reference.** `tools/compare.mjs` plays one input script in both
+     players and lists the frames that differ. It needs a reference a tool may hold: the embed with Lexaloffle's
+     leave, or a cart exported by PICO-8, which runs from our own files. Neither is here today. Both players seed
+     from the clock, so the tool plays a copy of each cart whose code starts with `srand(0)`, made for the comparison
+     and never shipped. side-08 is stepped by the tool; the official player has no step, so the tool holds its clock
+     (`requestAnimationFrame` and the time the page reads), sets `pico8_buttons` before each frame it grants and
+     reads the canvas after. Frames are paired as drawn: a 30 fps cart draws on every other step of side-08. The
+     report then adds, for each frame that differs, the two pictures and a third marking the pixels that differ,
+     with the frame's number and the inputs so far.
    - **What passed is kept.** side-08's frame hashes for each cart and script go in `tools/expected/`. A later change
-     to the core is checked against them in Node, without the official player; a hash that moves is looked at, with
-     its pictures, before the new one is accepted.
+     to the core is checked against them in Node, without any reference; a hash that moves is looked at, with its
+     pictures, before the new one is accepted.
    - **Sound is outside this comparison**: by ear, until a measure exists.
 
-   **Proof:** the official export compared with itself over two runs gives no
-   difference; then a report per cart, for Woodworm, the fork's test carts and the catalogue's carts.
+   **Proof:** a report per cart, by eye against the embed, for Woodworm, Moss Moss and Prism Planet. Where a tool
+   may drive a reference: that reference compared with itself over two runs gives no difference, then the frame by
+   frame report.
 6. **A Startside widget.** A second widget file beside Startside's PICO-8 widget, started as a copy of it
    (`public/xwa/pico8.swa.html` duplicated as `side08.swa.html`; the user, December 4, 2026: "I would duplicate
    public/xwa/pico8.swa.html into side08 for our own runtime"): Lexaloffle's player gives way to `side08.js`, the
@@ -238,7 +243,7 @@ A cart is in when:
   of ours reaches Lexaloffle's site. Where there is no licence, `catalogue/README.md` quotes the author's own words
   and the page they are on, and the cart is shared as it is: unchanged, with its author's name.
 - **Its report in phase 5 is clean**: it plays on side-08 as in the official player. The official side of that
-  comparison is an export of the cart, made by a person with PICO-8.
+  comparison is the cart's embed, played by a person.
 
 The first three candidates, named by the user on December 4, 2026:
 
