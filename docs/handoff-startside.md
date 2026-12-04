@@ -129,7 +129,9 @@ In Chrome, in `frame.html` (opaque origin, no storage):
   - Woodworm's colours behind the pause menu have not been compared with the official player.
   - PICO-8 0.2.7's pause menu has an OPTIONS item (SOUND, VOLUME, CONTROLS, BACK) that side-08's doesn't: the
     player's own settings, which belong to the page or the widget. Every pause menu picture differs by that line.
-  - Which buttons a menu item's mask can hold beyond left and right (0x100, 0x200) is not checked against PICO-8.
+  - A menu item's mask is checked against PICO-8 only for left and right (0x100, 0x200). Not observed: a mask on
+    O or X (side-08 then neither runs the item nor closes the menu), and an item relabelled without the mask
+    (side-08 drops the mask; Prism Planet relabels with it, Moss Moss's item has none).
 - **Sound latency.** The queue is 100 ms or more. A page stall of about 100 ms or longer empties it once. Whether
   to raise it waits for a real `dryEvents` entry.
 
