@@ -14,6 +14,9 @@ anything, even a small fix:
   what landed. **The lead writes no code**, not even a one-line fix: it briefs an agent. The lead may write docs
   and plans.
 - **Agents build**, each from a brief, in its own branch or worktree.
+- **`libs/z8lua`** is our fork, `startside/z8lua`, branch `side-08-next`: jtothebell's `z8lua-3ds-switch` with as few
+  side-08 fixes on top as possible (its README says so). Its `origin` in a checkout may point at jtothebell's repository:
+  push only to `startside/z8lua`, by URL, and only with the user's yes.
 - **A new worktree has no `libs/z8lua`** (a submodule), and the sandbox refuses `git submodule update` from a
   local path. Brief agents to copy it from the main checkout (`rsync -a ~/Dev/side-08/libs/z8lua/ libs/z8lua/`)
   and never commit it.
