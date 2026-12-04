@@ -1,0 +1,102 @@
+# side-08 step listing
+# cart test/carts/seedtest.rom sha256 bb84887627737bf7
+# script tools/scripts/seedtest.txt sha256 06f709199b383ff6
+# seed 0x00010000
+step 1 fc 1 frame 1 hash a43efd0e held -
+step 1 fps 60
+step 1 moment title frame 1 hash a43efd0e
+step 2 fc 2 frame 2 hash 6e46f1f3 held -
+step 3 fc 3 frame 3 hash 541de3d6 held -
+step 4 fc 4 frame 4 hash 1c9ef877 held -
+step 5 fc 5 frame 5 hash 47912e16 held -
+step 6 fc 6 frame 6 hash b663f82f held -
+step 7 fc 7 frame 7 hash de048452 held -
+step 8 fc 8 frame 8 hash 2fd5689b held -
+step 9 fc 9 frame 9 hash 00e8ff56 held -
+step 10 fc 10 frame 10 hash e8f8f87b held -
+step 11 fc 11 frame 11 hash 0a3ad9fa held -
+step 12 fc 12 frame 12 hash a2cba19b held -
+step 13 fc 13 frame 13 hash eaba235b held -
+step 14 fc 14 frame 14 hash 277a1a07 held -
+step 15 fc 15 frame 15 hash fe8f4ccf held -
+step 16 fc 16 frame 16 hash f097bcef held -
+step 17 fc 17 frame 17 hash 1974dd9b held -
+step 18 fc 18 frame 18 hash af9657eb held -
+step 19 fc 19 frame 19 hash 3d550ec9 held -
+step 20 fc 20 frame 20 hash a75f3167 held -
+step 21 fc 21 frame 21 hash 143254b1 held -
+step 22 fc 22 frame 22 hash 307d365b held -
+step 23 fc 23 frame 23 hash c8d70789 held -
+step 24 fc 24 frame 24 hash 419b56bb held -
+step 25 fc 25 frame 25 hash b77f7f4d held -
+step 26 fc 26 frame 26 hash 9bb9e977 held -
+step 27 fc 27 frame 27 hash b012e455 held -
+step 28 fc 28 frame 28 hash 239b5863 held -
+step 29 fc 29 frame 29 hash 0cc0360d held -
+step 30 fc 30 frame 30 hash 26f46ad3 held -
+step 31 fc 31 frame 31 hash af841cc7 held -
+step 32 fc 32 frame 32 hash 7b93384b held -
+step 33 fc 33 frame 33 hash 82e5c747 held -
+step 34 fc 34 frame 34 hash 347d8203 held -
+step 35 fc 35 frame 35 hash 9d492243 held -
+step 36 fc 36 frame 36 hash 53f463fb held -
+step 37 fc 37 frame 37 hash 80b96dff held -
+step 38 fc 38 frame 38 hash 126cdca7 held -
+step 39 fc 39 frame 39 hash 7481762b held -
+step 40 fc 40 frame 40 hash ce94f0b3 held -
+step 41 fc 41 frame 41 hash c7c6c1b4 held -
+step 42 fc 42 frame 42 hash 3f8ef21b held -
+step 43 fc 43 frame 43 hash 4645f090 held -
+step 44 fc 44 frame 44 hash f722badf held -
+step 45 fc 45 frame 45 hash ba22f8b4 held -
+step 46 fc 46 frame 46 hash c15edf0b held -
+step 47 fc 47 frame 47 hash 8db2f788 held -
+step 48 fc 48 frame 48 hash ab0f1d62 held -
+step 49 fc 49 frame 49 hash 7c79e1f1 held -
+step 50 fc 50 frame 50 hash 5b595436 held -
+step 51 fc 51 frame 51 hash 268a7f6d held -
+step 52 fc 52 frame 52 hash 0ee5402e held -
+step 53 fc 53 frame 53 hash a2e23b4a held -
+step 54 fc 54 frame 54 hash 98e5b00b held -
+step 55 fc 55 frame 55 hash b01cc1ef held -
+step 56 fc 56 frame 56 hash 93c87eb3 held -
+step 57 fc 57 frame 57 hash a4a16a87 held -
+step 58 fc 58 frame 58 hash 3d70a343 held -
+step 59 fc 59 frame 59 hash e61e10e7 held -
+step 60 fc 60 frame 60 hash d017e437 held -
+step 61 fc 61 frame 61 hash c47e9e23 held -
+step 62 fc 62 frame 62 hash d392a1ff held -
+step 63 fc 63 frame 63 hash bd88dabb held -
+step 64 fc 64 frame 64 hash dad06d73 held -
+step 65 fc 65 frame 65 hash 9e2e852b held -
+step 66 fc 66 frame 66 hash 65001a97 held -
+step 67 fc 67 frame 67 hash 1c7d572f held -
+step 68 fc 68 frame 68 hash 302dfb0f held -
+step 69 fc 69 frame 69 hash 61188653 held -
+step 70 fc 70 frame 70 hash 9a104e9b held -
+step 71 fc 71 frame 71 hash 70ce0793 held -
+step 72 fc 72 frame 72 hash cc0c6293 held -
+step 73 fc 73 frame 73 hash a4cffa47 held -
+step 74 fc 74 frame 74 hash 390f070b held -
+step 75 fc 75 frame 75 hash 7705e25f held -
+step 76 fc 76 frame 76 hash b054c6db held -
+step 77 fc 77 frame 77 hash e4e5b46b held -
+step 78 fc 78 frame 78 hash e70f19c3 held -
+step 79 fc 79 frame 79 hash 3bc9a10b held -
+step 80 fc 80 frame 80 hash 83bd97df held -
+step 81 fc 81 frame 81 hash 79f4662b held -
+step 82 fc 82 frame 82 hash cacbb59f held -
+step 83 fc 83 frame 83 hash bdfd1a83 held -
+step 84 fc 84 frame 84 hash 1c2e5277 held -
+step 85 fc 85 frame 85 hash 44ffdff7 held -
+step 86 fc 86 frame 86 hash b29ca2af held -
+step 87 fc 87 frame 87 hash cd7f08ab held -
+step 88 fc 88 frame 88 hash 1191f80f held -
+step 89 fc 89 frame 89 hash 17355b6b held -
+step 90 fc 90 frame 90 hash 08251ff5 held -
+step 90 moment play frame 90 hash 08251ff5
+step 90 reset 1
+step 91 fc 1 frame 91 hash a43efd0e held -
+step 91 fps 60
+step 91 moment title_again frame 91 hash a43efd0e
+end step 91 fc 1 frames 91
