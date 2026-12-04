@@ -397,3 +397,128 @@ TEST_CASE("Shorthand IF braces logic") {
 
     lua_close(L);
 }
+
+//each shorthand IF or WHILE body ends at the end of its line, nested ones too
+TEST_CASE("Nested shorthand IF and WHILE on one line") {
+    lua_State *L = luaL_newstate();
+    luaL_openlibs(L);
+    luaL_dostring(L, "function print(...) s=s..'p' end");
+
+    //runs the code after s='' and returns s
+    auto trace = [&](const char* code) -> std::string {
+        luaL_dostring(L, "s=''");
+        int result = luaL_dostring(L, code);
+        CHECK_MESSAGE(result == LUA_OK, lua_tostring(L, -1));
+        if (result != LUA_OK) {
+            lua_pop(L, 1);
+            return "<error>";
+        }
+        luaL_dostring(L, "return s");
+        std::string s = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        return s;
+    };
+
+    SUBCASE("nested short ifs, condition false") {
+        CHECK_EQ(trace(
+            "function f() local c=false\n"
+            "if(c)if(c)s=s..'x'\n"
+            "s=s..'y'\n"
+            "end\n"
+            "f()"), "y");
+    }
+    SUBCASE("nested short ifs, conditions true") {
+        CHECK_EQ(trace(
+            "local c=true\n"
+            "if(c)if(c)s=s..'x'\n"
+            "s=s..'y'"), "xy");
+    }
+    SUBCASE("nested short ifs, outer true, inner false") {
+        CHECK_EQ(trace(
+            "if(true) if(false) s=s..'x'\n"
+            "s=s..'y'"), "y");
+    }
+    SUBCASE("three nested short ifs") {
+        CHECK_EQ(trace(
+            "if(true)if(true)if(false)s=s..'x'\n"
+            "s=s..'y'"), "y");
+    }
+    SUBCASE("short if with more statements after the inner one") {
+        CHECK_EQ(trace(
+            "if(true) if(false) s=s..'x' s=s..'z'\n"
+            "s=s..'y'"), "y");
+    }
+    SUBCASE("short print in a short if") {
+        CHECK_EQ(trace(
+            "if(false) ?'x'\n"
+            "s=s..'y'"), "y");
+        CHECK_EQ(trace(
+            "if(true) ?'x'\n"
+            "s=s..'y'"), "py");
+    }
+    SUBCASE("short print in nested short ifs") {
+        CHECK_EQ(trace(
+            "if(true) if(false) ?'x'\n"
+            "s=s..'y'"), "y");
+    }
+    SUBCASE("short if in a short while") {
+        CHECK_EQ(trace(
+            "local i=0\n"
+            "while(i<3) i+=1 if(i==2) s=s..'b'\n"
+            "s=s..'e'"), "be");
+    }
+    SUBCASE("short while in a short if") {
+        CHECK_EQ(trace(
+            "local i=0\n"
+            "if(true) while(i<3) i+=1 s=s..'w'\n"
+            "s=s..'e'"), "wwwe");
+        CHECK_EQ(trace(
+            "local i=0\n"
+            "if(false) while(i<3) i+=1 s=s..'w'\n"
+            "s=s..'e'"), "e");
+    }
+    SUBCASE("short if with else") {
+        CHECK_EQ(trace(
+            "if(false) s=s..'a' else s=s..'b'\n"
+            "s=s..'c'"), "bc");
+        CHECK_EQ(trace(
+            "function a() s=s..'a' end function b() s=s..'b' end\n"
+            "if(true) a() else b()\n"
+            "s=s..'c'"), "ac");
+    }
+    SUBCASE("short if in a short if's else") {
+        CHECK_EQ(trace(
+            "if(false) s=s..'a' else if(false) s=s..'b'\n"
+            "s=s..'c'"), "c");
+    }
+    SUBCASE("nested parentheses in the condition") {
+        CHECK_EQ(trace(
+            "local a,b=false,true\n"
+            "if((a or b) and (not a)) s=s..'x'\n"
+            "s=s..'y'"), "xy");
+        CHECK_EQ(trace(
+            "if((false)) if((true)) s=s..'x'\n"
+            "s=s..'y'"), "y");
+    }
+    SUBCASE("short if followed by a block if on the next line") {
+        CHECK_EQ(trace(
+            "if(false) if(true) s=s..'x'\n"
+            "if true then s=s..'y' end\n"
+            "s=s..'z'"), "yz");
+    }
+    SUBCASE("short if inside a function on one line") {
+        CHECK_EQ(trace(
+            "function f(c) if(c) s=s..'x' end\n"
+            "f(false) f(true) s=s..'y'"), "xy");
+        CHECK_EQ(trace(
+            "function f(c) if(c) if(c) s=s..'x' end\n"
+            "f(false) f(true) s=s..'y'"), "xy");
+    }
+    SUBCASE("block if containing a short if on one line") {
+        CHECK_EQ(trace(
+            "if true then if(false) s=s..'x' end s=s..'y'\n"
+            "s=s..'z'"), "yz");
+    }
+
+    lua_close(L);
+}
