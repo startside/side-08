@@ -1070,11 +1070,19 @@ void Vm::vm_poke4(int addr, fix32 value){
     _memory->data[addr + 3] = (uint8_t)(ubits >> 24);
 }
 
+//the cart goes to the start screen with the message once its step ends. Until then
+//its cart data has no key, so nothing it writes is saved under another cart data key
+void Vm::refuseCartdata(string message) {
+    QueueCartChange(DefaultCartName);
+    _cartLoadError = message;
+    _currentCartdataKey = "";
+    memset(&_memory->data[0x5e00], 0, 0x100);
+}
+
 bool Vm::vm_cartdata(string key) {
     //match pico 8 errors
     if (key.length() == 0 || key.length() > 64) {
-        QueueCartChange(DefaultCartName);
-        _cartLoadError = "cart data id too long";
+        refuseCartdata("cart data id too long");
         return false;
     }
     //todo: validate chars
@@ -1096,8 +1104,7 @@ bool Vm::vm_cartdata(string key) {
     // If it's a new key, add it to our list (up to 4 keys max)
     if (!keyExists) {
         if (_cartdataKeyCount >= 4) {
-            QueueCartChange(DefaultCartName);
-            _cartLoadError = "too many cart data keys (max 4)";
+            refuseCartdata("too many cart data keys (max 4)");
             return false;
         }
         _cartdataKeys[_cartdataKeyCount] = key;
