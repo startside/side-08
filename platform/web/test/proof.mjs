@@ -575,11 +575,17 @@ step 1
 start_screen
 error
 load test/carts/errortest.p8
-start_screen`,
+start_screen
+error`,
     checks: (l) => [
       [values(l, 'start_screen').join() === '0,1,1,0,2,1,0', 'running 0; runtime error 1 (stays); reset 0; shutdown 2; syntax error 1; load 0'],
       [value(l, 'step', 1) === '2', 'the step that failed returns 2'],
-      [values(l, 'error').join() === 'runtime\\serror,,runtime\\serror', 'error text: "runtime error", "" for a shutdown'],
+      [/^\[string\\s"--\\serrortest:.*\]:7:\\sattempt\\sto\\sindex\\slocal\\s't'\\s\(a\\snil\\svalue\)$/.test(value(l, 'error', 0)),
+        `runtime error: the core's message, its line (${value(l, 'error', 0)})`],
+      [value(l, 'error', 1) === '', '"" for a shutdown'],
+      [/^\[string\\s"--\\ssyntaxerrortest:.*\]:3:\\s'\)'\\sexpected\\snear\\s'='$/.test(value(l, 'error', 2)),
+        `syntax error: the core's message, its line (${value(l, 'error', 2)})`],
+      [value(l, 'error', 3) === '', 'a load clears it'],
     ],
   },
 ];

@@ -136,7 +136,8 @@ SIDE08_API int side08_cart_fps(void);
 //   - a press landing on a 30 fps cart's empty step is read on the next working
 //     step;
 //   - a press and release between two steps is still read once, by btn() too.
-// The core repeats btnp() for a held button (after 15 reads, then every 4).
+// The core repeats btnp() for a held button by time, as PICO-8 does: after 15
+// frames, then every 4, at 30 fps (twice that at 60; 0x5f5c, 0x5f5d change it).
 // After the pause menu closes, a load or reset, or a cart change the core makes
 // itself (a cart's reset, the menu's "reset cart"), it ignores the buttons
 // until O and X are released.
@@ -314,11 +315,12 @@ SIDE08_API int side08_save_flush(void);
 //      cart to its start screen and keeps no trace of why.
 SIDE08_API int side08_start_screen(void);
 
-// With side08_start_screen() == 1, the error's text as the core keeps it. The
-// core today keeps none: loading its start screen clears it, so this is
-// "runtime error" for any error, a syntax error included; the message itself
-// goes to stdout (Module.print), printed by the core. Once the core keeps its
-// text (a core change), it is that. "" otherwise. Valid until the next call.
+// With side08_start_screen() == 1, the error's message as the core keeps it,
+// what PICO-8 would show: the chunk, line and Lua message, e.g.
+//   [string "-- my cart..."]:7: attempt to index local 't' (a nil value)
+// (the core also prints it to stdout, Module.print). It stays until the next
+// load or reset, though the start screen itself shows it once. "runtime error"
+// if the core gave no text. "" otherwise. Valid until the next call.
 SIDE08_API const char* side08_error(void);
 
 #ifdef __cplusplus

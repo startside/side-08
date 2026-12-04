@@ -293,14 +293,12 @@ int side08_step(void) {
 
         bool nowOnCoreScreen = onCoreScreen();
         if (nowOnCoreScreen && !wasOnCoreScreen) {
-            // An error leaves its text (caught above, before loading the start
-            // screen cleared it) or a failed tick; a shutdown leaves neither.
+            // An error leaves its message (kept by the core until the start
+            // screen reads it, in its first step) or a failed tick; a shutdown
+            // leaves neither.
             if (!_pendingError.empty() || !ret) {
                 _startScreen = 1;
                 _error = _pendingError.empty() ? "runtime error" : _pendingError;
-                if (_error == "Error in cart execution") {
-                    _error = "runtime error";
-                }
             }
             else {
                 _startScreen = 2;
