@@ -115,11 +115,21 @@ In Chrome, in `frame.html` (opaque origin, no storage):
   - Woodworm: which Creative Commons licence is still to confirm.
   - Moss Moss and Prism Planet: their authors' words are still to quote.
   - The carts are not in any repository; they are in `~/Downloads`.
-- **Comparison with the official player.** `tools/report.mjs` writes a page per cart, but a person has to take the
-  pictures of Lexaloffle's embed.
+- **Comparison with the official player.** `tools/report.mjs` writes a page per cart. The reference pictures come
+  from each author's PICO-8 export on itch.io, taken by `tools/itch-shots.js` (December 4, 2026; PICO-8 0.2.7):
+  - Woodworm: the same as side-08 from the shelf on (0 pixels); the title and the note differ only in the jar's
+    random sawdust.
+  - Moss Moss: only stars and the moss's growth differ, as the timing does. The pause menu lacks OPTIONS (below).
+  - Prism Planet: its "MUTE MUSIC" item was missing from side-08's pause menu: `menuitem(770, ...)` carries a button
+    mask in its high byte, which side-08 refused. Fixed, as PICO-8 0.2.7 does it in the itch export: the high byte
+    lists buttons that don't run the item (0x300: left and right), and a label without a callback keeps the
+    callback (Moss Moss relies on it). The yellow ball is in another place from the title on: not yet explained.
 - **Known differences:**
   - Two taps within one step (1/60 s) count as one press.
   - Woodworm's colours behind the pause menu have not been compared with the official player.
+  - PICO-8 0.2.7's pause menu has an OPTIONS item (SOUND, VOLUME, CONTROLS, BACK) that side-08's doesn't: the
+    player's own settings, which belong to the page or the widget. Every pause menu picture differs by that line.
+  - Which buttons a menu item's mask can hold beyond left and right (0x100, 0x200) is not checked against PICO-8.
 - **Sound latency.** The queue is 100 ms or more. A page stall of about 100 ms or longer empties it once. Whether
   to raise it waits for a real `dryEvents` entry.
 

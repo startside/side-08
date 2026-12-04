@@ -164,6 +164,10 @@ Each one ends on something that can be shown.
      (the title, the first screen of play, a named point further on). The person plays the embed and takes a picture
      at each; the tool takes side-08's at the same moments. One page per cart (`reports/<cart>/index.html`, not
      committed) puts them side by side.
+     Where the cart's author publishes a PICO-8 web export on itch.io, that export is the reference for the pictures
+     (the user, December 4, 2026), and a tool may take them: `tools/itch-shots.js` plays the cart's script in the
+     export's own page and reads its canvas. The export carries the PICO-8 player it was built with (0.2.7 for the
+     three carts here), which may differ from the BBS embed. Lexaloffle's site stays out of reach of any tool.
    - **Frame by frame, where a tool may drive the reference.** `tools/compare.mjs` plays one input script in both
      players and lists the frames that differ. It needs a reference a tool may hold: the embed with Lexaloffle's
      leave, or a cart exported by PICO-8, which runs from our own files. Neither is here today. Both players seed

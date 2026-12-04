@@ -14,6 +14,7 @@ make -C platform/web node        # platform/web/dist/side08.node.js + .wasm
 | `check.mjs` | Replays a cart and script and compares with the listing kept in `expected/` |
 | `proof.mjs` | The proof: two runs alike, frames by rate, `check.mjs` passing and failing, PNGs decoding |
 | `report.mjs` | A page per cart: side-08's pictures beside a person's pictures of the embed, moment by moment |
+| `itch-shots.js` | The reference pictures, in the browser, from the author's own PICO-8 export on itch.io (how to use it is at its top) |
 | `report-proof.mjs` | The report's proof, on a test cart |
 | `scripts/` | Input scripts: the repo's test carts, and Woodworm, Moss Moss and Prism Planet (carts outside the repo) |
 | `expected/` | Kept listings (hashes) for those carts and scripts |
