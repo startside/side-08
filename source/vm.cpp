@@ -483,7 +483,10 @@ bool Vm::LoadCart(std::string filename, bool loadBiosOnFail){
     Cart *cart = new Cart(filename, cartDir);
     Logger_Write("Cart Constructor called\n");
 
-    _cartLoadError = cart->LoadError;
+    // the start cart shows the error that brought it up: keep it
+    if (filename != DefaultCartName) {
+        _cartLoadError = cart->LoadError;
+    }
 
     // If cart has a load error (file not found, etc.), load default cart with error
     if (cart->LoadError.length() > 0) {
@@ -642,7 +645,7 @@ bool Vm::Step(){
     _picoFrameCount++;
     bool ret = false;
     lua_getglobal(_luaState, "__z8_tick");
-    int status = lua_pcall(_luaState, 0, 1, 0);
+    int status = lua_pcall(_luaState, 0, 2, 0);
     if (status != LUA_OK)
     {
         char const *message = lua_tostring(_luaState, -1);
@@ -655,15 +658,18 @@ bool Vm::Step(){
     }
     else
     {
-        int tickResult = (int)lua_tonumber(_luaState, -1);
+        int tickResult = (int)lua_tonumber(_luaState, -2);
         ret = tickResult >= 0;
         // If __z8_tick returned -1, it means there was an error (already handled in Lua)
-        // but we should ensure error message is set if it's not already
-        if (tickResult == -1 && _cartLoadError.empty()) {
+        // keep its message, or make sure one is set
+        if (tickResult == -1 && lua_isstring(_luaState, -1)) {
+            _cartLoadError = lua_tostring(_luaState, -1);
+        }
+        else if (tickResult == -1 && _cartLoadError.empty()) {
             _cartLoadError = "Error in cart execution";
         }
+        lua_pop(_luaState, 2);
     }
-    lua_pop(_luaState, 1);
 
     // Process any queued cart change (from reset, load, etc.)
     if (_cartChangeQueued) {
@@ -894,6 +900,10 @@ string Vm::GetCurrentDirectory(){
 
 string Vm::GetBiosError() {
     return _cartLoadError;
+}
+
+void Vm::ClearBiosError() {
+    _cartLoadError = "";
 }
 
 void Vm::GameLoop() {

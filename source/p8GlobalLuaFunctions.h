@@ -596,7 +596,7 @@ function __z8_run_cart(cart_code)
         if not code then
             color(14) print('syntax error')
             color(6) print(ex)
-            error(ex or "syntax error")
+            error(ex or "syntax error", 0)
         end
 
         -- Mark that a cart is now running (used for pause menu logic)
@@ -638,7 +638,7 @@ function __z8_tick()
         printh(tostr(err))
         -- Return to menu on error
         __loaddefaultcart()
-        return -1
+        return -1, tostr(err)
     end
     return 0
 end

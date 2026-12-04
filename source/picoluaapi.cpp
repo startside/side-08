@@ -1428,6 +1428,8 @@ int pwd(lua_State *L) {
 
 int getbioserror(lua_State *L) {
     string error = _vmForLuaApi->GetBiosError();
+    //shown once: a later start of the start cart shouldn't show it again
+    _vmForLuaApi->ClearBiosError();
 
     lua_pushstring(L, error.c_str());
 

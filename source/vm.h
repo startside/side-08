@@ -105,6 +105,7 @@ class Vm {
     bool ChangeDirectory(string dir);
     string GetCurrentDirectory();
     string GetBiosError();
+    void ClearBiosError();
 
     bool ExecuteLua(string luaString, string callbackFunction);
 
