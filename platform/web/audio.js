@@ -1,0 +1,322 @@
+// side-08 audio.js: the sound, for runtime.js (platform/web/api.h, "Sound").
+//
+//   <script src="side08.js"></script>
+//   <script src="runtime.js"></script>
+//   <script src="worklet.js"></script>   (its source, for the AudioWorklet)
+//   <script src="audio.js"></script>
+//
+// Classic scripts, in any order after side08.js; runtime.js calls us through
+// window.side08Hooks (afterStep, load, hidden, sound). Nothing here is fetched:
+// the worklet's module is made from worklet.js's own source (a Blob URL, or a
+// data: URL when the Blob URL is refused), so it loads in a sandboxed srcdoc
+// frame (opaque origin) as on a page.
+//
+// --- The clocks -------------------------------------------------------------
+// The core's music moves only by the samples pulled (side08_audio_fill), so
+// the page always pulls, after each step:
+//   - with a running output (an AudioContext running, the worklet loaded and
+//     reporting): what the worklet's queue is missing to hold TARGET_MS
+//     (100 ms). The worklet reports what it has played and when (the
+//     context's time); between reports the played count is extrapolated by the
+//     context's clock (22050 samples a second), never past what was sent. So
+//     the pulls follow the audio's clock, not the steps': 22050 a second of
+//     audio, whatever the step rate. When an animation frame runs several
+//     steps (catch-up), each step but the last aims at the queue as it will
+//     be at its own time (info.time), so the pulls are spread over them.
+//   - without one (no AudioContext, none allowed yet, suspended, the worklet
+//     not loaded, or the audio clock stopped for STALL_MS, 250 ms, which the
+//     music loses): 22050 samples a second
+//     of the steps' time (info.time), less the time the loop dropped
+//     (info.dropped: time the cart didn't run), thrown away. So the music and
+//     stat(46-57) never freeze.
+// Muting is a gain (pico8_state.sound_volume / 256 on a GainNode); the pulls
+// go on.
+//
+// --- The context --------------------------------------------------------------
+// pico8_audio_context when the page set one (used as it is; resumed on a
+// gesture when suspended). Otherwise ours, made at the first gesture (pointer,
+// mouse, touch, key) in this document and left in pico8_audio_context. In a
+// frame the gesture must happen inside the frame: a click in the host page
+// doesn't unlock the frame's audio.
+//
+// --- Hidden page, cart changes --------------------------------------------------
+// Hidden: no animation frames, no steps, no pulls; the worklet plays what it
+// has (up to 100 ms) then silence, told beforehand ({idle}) so that running
+// dry then is not counted as a fault (dryIdle, not dry). Back: the first step
+// refills the 100 ms, one pull; the hidden time was dropped by the loop (no
+// steps for it), and the music goes on from where it was.
+// A cart (re)start (the load hook: load, reset, a cart's own reset or load):
+// the queue is flushed, the old cart's sound stops at once.
+//
+// --- What it gives --------------------------------------------------------------
+//   window.side08Audio.stats(): { mode ('output' or 'time'), context (its state
+//     or 'none'), sampleRate, worklet ('blob', 'data', 'loading', 'none',
+//     'failed'), dry (the worklet's count of times its queue ran dry while fed:
+//     0 is the goal), dryIdle, queuedMs (the worklet's queue at its last
+//     report), pulled, sent, discarded (samples), overflow, error }
+//   window.side08Audio.context: the AudioContext in use (or null).
+// In a frame (window.parent is another window) the stats are also posted to
+// the parent once a second: {side08Audio: stats}.
+
+(function () {
+  'use strict';
+
+  const g = globalThis;
+  const RATE = 22050;
+  const TARGET_MS = 100;
+  const TARGET = (TARGET_MS * RATE) / 1000;
+  const STALL_MS = 250;
+  const START_GRACE_S = 0.5;
+  const MAX_PULL = RATE; // per step: a second at most, whatever happens
+  const STEP_MS = 1000 / 60;
+
+  const hooks = (g.side08Hooks = g.side08Hooks || {});
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load']) if (!Array.isArray(hooks[k])) hooks[k] = [];
+
+  let ctx = null; // the AudioContext
+  let gain = null;
+  let node = null; // the AudioWorkletNode, once its module loaded
+  let nodeTime = 0; // ctx.currentTime when the node was made
+  let worklet = 'none';
+  let error = '';
+  let said = false;
+
+  let sent = 0; // samples posted to the worklet
+  let floor = 0; // played at least: everything sent before the last flush
+  let rep = null; // the worklet's last report
+  let pulled = 0;
+  let discarded = 0;
+  let live = false; // pulling for the output (else by time)
+  let lastTime = null; // info.time of the last step
+  let carry = 0; // fraction of a sample owed (by time)
+  let ctxSeen = -1; // ctx.currentTime as last seen by a step
+  let ctxSeenAt = 0; // the step time it was first seen at
+  let volume = -1;
+
+  const say = (msg) => {
+    const st = g.pico8_state;
+    if (st && Array.isArray(st.system_messages)) st.system_messages.push(msg);
+  };
+  const fail = (what, e) => {
+    error = what + ': ' + String(e && e.message ? e.message : e);
+    if (!said) {
+      said = true;
+      console.warn('side08 audio: ' + error + '; the sound is pulled by time, not heard');
+      say('side08 audio: ' + error);
+    }
+  };
+
+  // --- the context and the worklet ---
+  function setup(c) {
+    ctx = c;
+    side08Audio.context = c;
+    try {
+      gain = c.createGain();
+      gain.connect(c.destination);
+      volume = -1;
+      syncVolume();
+    } catch (e) {
+      fail('gain', e);
+      return;
+    }
+    worklet = 'loading';
+    loadModule(c)
+      .then((kind) => {
+        node = new g.AudioWorkletNode(c, 'side08-sound', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+        node.port.onmessage = (e) => (rep = e.data);
+        node.connect(gain);
+        nodeTime = c.currentTime;
+        worklet = kind;
+      })
+      .catch((e) => {
+        worklet = 'failed';
+        fail('the worklet', e);
+      });
+  }
+
+  async function loadModule(c) {
+    const src = g.side08WorkletSource;
+    if (typeof src !== 'string') throw new Error('worklet.js was not loaded (its source is inlined, not fetched)');
+    if (!c.audioWorklet) throw new Error('no AudioWorklet (not a secure context?)');
+    let first;
+    if (typeof g.Blob === 'function' && g.URL && typeof g.URL.createObjectURL === 'function') {
+      let url = null;
+      try {
+        url = g.URL.createObjectURL(new g.Blob([src], { type: 'text/javascript' }));
+        await c.audioWorklet.addModule(url);
+        return 'blob';
+      } catch (e) {
+        first = e;
+      } finally {
+        if (url) g.URL.revokeObjectURL(url);
+      }
+    }
+    try {
+      await c.audioWorklet.addModule('data:text/javascript;charset=utf-8,' + encodeURIComponent(src));
+      return 'data';
+    } catch (e) {
+      throw first || e;
+    }
+  }
+
+  // The page's context, when it set one.
+  function adopt() {
+    if (ctx) return;
+    const pc = g.pico8_audio_context;
+    if (pc && typeof pc.createGain === 'function') setup(pc);
+  }
+
+  // A gesture in this document: make the context (or adopt the page's), resume it.
+  function gesture() {
+    adopt();
+    if (!ctx && !error) {
+      const AC = g.AudioContext || g.webkitAudioContext;
+      if (typeof AC !== 'function') {
+        fail('no AudioContext', 'this browser has none');
+      } else {
+        try {
+          const c = new AC();
+          g.pico8_audio_context = c;
+          setup(c);
+        } catch (e) {
+          fail('AudioContext', e);
+        }
+      }
+    }
+    if (ctx && ctx.state !== 'running' && ctx.state !== 'closed' && typeof ctx.resume === 'function') {
+      try {
+        const p = ctx.resume();
+        if (p && p.catch) p.catch(() => {});
+      } catch (e) {
+        // not allowed yet: the next gesture tries again
+      }
+    }
+  }
+
+  function syncVolume() {
+    const st = g.pico8_state;
+    const v = st && st.sound_volume != null ? Number(st.sound_volume) : 256;
+    if (v === volume || !gain) return;
+    volume = v;
+    gain.gain.value = Math.max(0, Math.min(1, (v || 0) / 256));
+  }
+
+  // --- the queue ---
+  function played() {
+    let p = floor;
+    if (rep) p = Math.max(p, rep.played + Math.max(0, ctx.currentTime - rep.time) * RATE);
+    return Math.min(p, sent);
+  }
+
+  // Whether the output runs: the context running, the worklet reporting, the
+  // audio clock moving.
+  function outputRuns(t) {
+    if (!ctx || !node || ctx.state !== 'running') return false;
+    const ct = ctx.currentTime;
+    if (ct !== ctxSeen) {
+      ctxSeen = ct;
+      ctxSeenAt = t;
+    } else if (t - ctxSeenAt > STALL_MS) {
+      return false; // the audio clock stopped
+    }
+    if (rep) return ct - rep.time < STALL_MS / 1000;
+    return ct - nodeTime < START_GRACE_S;
+  }
+
+  function pull(n, post) {
+    const m = g.side08Runtime && g.side08Runtime.module;
+    if (!m || n <= 0) return;
+    const max = m._side08_audio_max();
+    while (n > 0) {
+      const k = Math.min(n, max);
+      const ptr = m._side08_audio_fill(k);
+      if (post) {
+        // copied out of the heap at once (api.h): valid until the next call
+        const a = new Int16Array(m.HEAPU8.buffer, ptr, k).slice();
+        node.port.postMessage(a, [a.buffer]);
+        sent += k;
+      } else {
+        discarded += k;
+      }
+      pulled += k;
+      n -= k;
+    }
+  }
+
+  function afterStep(rt, result, info) {
+    adopt();
+    syncVolume();
+    const t = info && typeof info.time === 'number' ? info.time : g.performance.now();
+    const dropped = (info && info.dropped) || 0;
+    const elapsed = lastTime == null ? STEP_MS : Math.max(0, t - lastTime - dropped);
+    lastTime = t;
+
+    const runs = outputRuns(t);
+    if (runs !== live) {
+      live = runs;
+      carry = 0;
+      if (!runs && node) node.port.postMessage({ idle: true });
+    }
+    if (live) {
+      // In a catch-up frame (several steps), each step but the last aims at
+      // the queue as it will be at its own time (info.time), so the pulls are
+      // spread over the steps; the last aims at the full TARGET.
+      const lag = Math.max(0, g.performance.now() - t - STEP_MS);
+      const want = Math.floor(played() + TARGET - (lag * RATE) / 1000 - sent);
+      pull(Math.min(want, MAX_PULL), true);
+    } else {
+      carry += (elapsed * RATE) / 1000;
+      const n = Math.floor(carry);
+      carry -= n;
+      pull(Math.min(n, MAX_PULL), false);
+    }
+  }
+
+  function flush() {
+    if (node) node.port.postMessage({ flush: true });
+    floor = sent;
+  }
+
+  function stats() {
+    return {
+      mode: live ? 'output' : 'time',
+      context: ctx ? ctx.state : 'none',
+      sampleRate: ctx ? ctx.sampleRate : 0,
+      worklet,
+      dry: rep ? rep.dry : 0,
+      dryIdle: rep ? rep.dryIdle : 0,
+      queuedMs: rep ? (rep.queued * 1000) / RATE : 0,
+      pulled,
+      sent,
+      discarded,
+      overflow: rep ? rep.overflow : 0,
+      error,
+    };
+  }
+
+  const side08Audio = (g.side08Audio = { stats, context: null, flush });
+
+  hooks.afterStep.push(afterStep);
+  hooks.load.push(() => flush());
+  hooks.hidden.push(() => {
+    if (node) node.port.postMessage({ idle: true });
+  });
+  hooks.sound.push(() => syncVolume());
+
+  if (typeof g.addEventListener === 'function') {
+    for (const type of ['pointerdown', 'mousedown', 'touchstart', 'touchend', 'keydown', 'click']) {
+      g.addEventListener(type, gesture, { capture: true, passive: true });
+    }
+  }
+  adopt();
+
+  if (g.parent && g.parent !== g && typeof g.setInterval === 'function') {
+    g.setInterval(() => {
+      try {
+        g.parent.postMessage({ side08Audio: stats() }, '*');
+      } catch (e) {
+        // the parent is gone
+      }
+    }, 1000);
+  }
+})();
