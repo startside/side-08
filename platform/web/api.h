@@ -17,7 +17,7 @@
 //     themselves (offsets) stay valid as each function says.
 //   - Strings in and out are UTF-8, NUL-terminated.
 //   - The core writes text to stdout (Module.print): a cart's printh(), and the
-//     message of a cart's runtime error (see side08_start_screen()).
+//     message of a cart's error (see side08_error()).
 //
 // The loop is the page's: 60 steps a second for every cart, by the clock (a 30
 // fps cart works on every other step). Before each step: set the input. After
@@ -253,14 +253,18 @@ SIDE08_API int side08_save_flush(void);
 // Whether the core left the cart for fake-08's start screen (drawn as the frame,
 // with an empty cart list; side08_reset() brings the cart back):
 //   0  no: the cart runs (or no cart is loaded);
-//   1  the cart failed: a runtime error, or an error loading it;
+//   1  the cart failed: an error in its code (syntax or runtime);
 //   2  the cart asked to stop: extcmd("shutdown") (pico8_state.shutdown_requested).
+//      Also, today, a cartdata() the core refuses (a key over 64 characters, a
+//      fifth key): the core sends the cart to its start screen and keeps no
+//      trace of why.
 SIDE08_API int side08_start_screen(void);
 
-// With side08_start_screen() == 1, what the core says of the error: for an
-// error loading the cart (a syntax error), the core's message; for a runtime
-// error, "runtime error" only (the core prints its message to stdout and
-// doesn't keep it). "" otherwise. Valid until the next call.
+// With side08_start_screen() == 1, the error's text as the core keeps it. The
+// core today keeps none: loading its start screen clears it, so this is
+// "runtime error" for any error, a syntax error included; the message itself
+// goes to stdout (Module.print), printed by the core. Once the core keeps its
+// text (a core change), it is that. "" otherwise. Valid until the next call.
 SIDE08_API const char* side08_error(void);
 
 #ifdef __cplusplus
