@@ -87,6 +87,9 @@ cart came from and what its licence evidence is.
   - once because no case covered the bug.
 
   The lead runs every proof itself, on a clean rebuild when the page layer changed.
+- **The main checkout's `dist/` goes stale at every merge.** A branch is proved in its worktree; after the merge,
+  rebuild on `main` (`make -C platform/web all page`) before any replay, picture or browser check there, or you'll
+  look at the old player.
 - **A fresh review finds what tests miss.** It caught the short-IF ELSE bug that every proof and all 25 listings
   passed. Review every change, a one-line one too.
 - **`libs/z8lua`'s `origin` in the main checkout is jtothebell's repository.** Push to
