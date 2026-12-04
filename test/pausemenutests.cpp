@@ -116,39 +116,54 @@ TEST_CASE("Pause menu exit items") {
         //label alone, from its own callback, keeps the callback), as PICO-8 0.2.7 does
         REQUIRE(vm->ExecuteLua(
             "masked, plain, plainb = 0, 0, nil "
-            "menuitem(1 | 0x300, \"masked\", function(b) masked += 1 end) "
-            "menuitem(2, \"plain\", function(b) plain += 1 plainb = b menuitem(2, \"plain \"..plain) end)",
+            "menuitem(1, \"plain\", function(b) plain += 1 plainb = b menuitem(1, \"plain \"..plain) end) "
+            "menuitem(770, \"masked\", function(b) masked += 1 end)",
             ""));
 
         vm->togglePauseMenu();
         vm->Step();
 
-        //continue, masked, plain, reset cart
+        //continue, plain, masked, reset cart: the top border at y 41, the menu at x 23, the
+        //labels at x 31, one row every 10 from y 46; "plain" ends at x 50, the " 1" a label
+        //change adds is drawn at x 51 to 58, on the plain row (y 56 to 60)
         CHECK(graphics->pget(60, 41) == 7);
+        auto litAfterPlain = [&]() {
+            int lit = 0;
+            for (int y = 56; y <= 60; y++) {
+                for (int x = 51; x <= 62; x++) {
+                    if (graphics->pget(x, y) == 7) lit++;
+                }
+            }
+            return lit;
+        };
+        CHECK(litAfterPlain() == 0);
 
+        //left and right run the plain item and keep the menu open, again after its label changed
+        pressInPauseMenu(stubHost, vm, P8_KEY_DOWN);
+        pressInPauseMenu(stubHost, vm, P8_KEY_RIGHT);
+        CHECK(vm->ExecuteLua("function f() return plain == 1 and plainb == 2 end", "f"));
+        CHECK(vm->IsPaused());
+        //the label is now "plain 1"
+        CHECK(litAfterPlain() > 0);
+        pressInPauseMenu(stubHost, vm, P8_KEY_LEFT);
+        CHECK(vm->ExecuteLua("function f() return plain == 2 and plainb == 1 end", "f"));
+        CHECK(vm->IsPaused());
+
+        //left and right don't run the masked item
         pressInPauseMenu(stubHost, vm, P8_KEY_DOWN);
         pressInPauseMenu(stubHost, vm, P8_KEY_RIGHT);
         pressInPauseMenu(stubHost, vm, P8_KEY_LEFT);
         CHECK(vm->ExecuteLua("function f() return masked == 0 end", "f"));
         CHECK(vm->IsPaused());
 
-        //left and right run the plain item and keep the menu open, again after its label changed
-        pressInPauseMenu(stubHost, vm, P8_KEY_DOWN);
-        pressInPauseMenu(stubHost, vm, P8_KEY_RIGHT);
-        CHECK(vm->ExecuteLua("function f() return plain == 1 and plainb == 2 end", "f"));
-        pressInPauseMenu(stubHost, vm, P8_KEY_LEFT);
-        CHECK(vm->ExecuteLua("function f() return plain == 2 and plainb == 1 end", "f"));
-        CHECK(vm->IsPaused());
-
         //X runs the masked item and closes the menu
-        pressInPauseMenu(stubHost, vm, P8_KEY_UP);
         stubHost->stubInput(P8_KEY_X, P8_KEY_X);
         vm->Step();
         CHECK(vm->ExecuteLua("function f() return masked == 1 end", "f"));
         CHECK_FALSE(vm->IsPaused());
 
         //no label: the item goes
-        REQUIRE(vm->ExecuteLua("menuitem(1 | 0x300)", ""));
+        REQUIRE(vm->ExecuteLua("menuitem(770)", ""));
         stubHost->stubInput(0, 0);
         vm->Step();
         vm->togglePauseMenu();
