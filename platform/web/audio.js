@@ -47,11 +47,15 @@
 // doesn't unlock the frame's audio.
 //
 // --- Hidden page, cart changes --------------------------------------------------
-// Hidden: no animation frames, no steps, no pulls; the worklet plays what it
+// Hidden (the page, or a framed player's canvas offscreen): no animation
+// frames, no steps, no pulls; the worklet plays what it
 // has (up to 100 ms) then silence, told beforehand ({idle}) so that running
 // dry then is not counted as a fault (dryIdle, not dry). Back: the first step
 // refills the 100 ms, one pull; the hidden time was dropped by the loop (no
 // steps for it), and the music goes on from where it was.
+// A trap (rt.crashed): no side08_audio_fill until load() or pico8Reset()
+// restarts the cart (runtime.js's rule while crashed); the worklet is told
+// {idle} and plays what it has, then silence.
 // A cart (re)start (the load hook: load, reset, a cart's own reset or load):
 // the queue is flushed, the old cart's sound stops at once.
 //
@@ -103,6 +107,7 @@
   let ctxSeen = -1; // ctx.currentTime as last seen by a step
   let ctxSeenAt = 0; // the step time it was first seen at
   let volume = -1;
+  let idled = false; // {idle} posted since the last samples
   let noContext = false; // the browser has no AudioContext
   let burst = 0; // s: the most the audio clock moves at once (the output's buffer)
   let frameNow = null; // performance.now() of the last step's animation frame
@@ -300,9 +305,17 @@
     frameCt = ct;
   }
 
+  // After a trap the module is not to be called (runtime.js: rt.crashed):
+  // no side08_audio_fill; the worklet plays what it has, then silence.
+  const crashed = () => !!(g.side08Runtime && g.side08Runtime.crashed);
+  function idle() {
+    if (node && !idled) node.port.postMessage({ idle: true });
+    idled = true;
+  }
+
   function pull(n, post) {
     const m = g.side08Runtime && g.side08Runtime.module;
-    if (!m || n <= 0) return;
+    if (!m || n <= 0 || crashed()) return;
     const max = m._side08_audio_max();
     while (n > 0) {
       const k = Math.min(n, max);
@@ -311,6 +324,7 @@
         // copied out of the heap at once (api.h): valid until the next call
         const a = new Int16Array(m.HEAPU8.buffer, ptr, k).slice();
         node.port.postMessage(a, [a.buffer]);
+        idled = false;
         sent += k;
       } else {
         discarded += k;
@@ -321,6 +335,11 @@
   }
 
   function afterStep(rt, result, info) {
+    // a hook before this one trapped: the step's sound is not pulled
+    if (crashed()) {
+      idle();
+      return;
+    }
     adopt();
     syncVolume();
     const t = info && typeof info.time === 'number' ? info.time : g.performance.now();
@@ -385,9 +404,9 @@
     lastTime = null;
     carry = 0;
   });
-  hooks.hidden.push(() => {
-    if (node) node.port.postMessage({ idle: true });
-  });
+  // Hidden, for any reason: 'visibilitychange', 'pagehide', 'offscreen' (no
+  // animation frames for a framed player out of view).
+  hooks.hidden.push(() => idle());
   hooks.sound.push(() => syncVolume());
 
   if (typeof g.addEventListener === 'function') {
@@ -396,6 +415,15 @@
     }
   }
   adopt();
+
+  // A trap stops the steps, so no afterStep says it: watched once a frame.
+  if (typeof g.requestAnimationFrame === 'function') {
+    const watch = () => {
+      if (crashed()) idle();
+      g.requestAnimationFrame(watch);
+    };
+    g.requestAnimationFrame(watch);
+  }
 
   if (g.parent && g.parent !== g && typeof g.setInterval === 'function') {
     g.setInterval(() => {
