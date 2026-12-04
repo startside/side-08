@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<!--
+  side-08 framed, as Startside hosts a framed widget: an <iframe srcdoc>
+  sandboxed with "allow-scripts allow-forms", so the frame has an opaque origin
+  ("null"), no storage of its own, and no way to fetch from this server (no
+  CORS leave). So nothing in the frame is fetched:
+    - the player is side08.single.js (the wasm inside, base64), inlined;
+    - runtime.js is inlined after it;
+    - the cart is inlined as bytes (Module.side08Cart, base64) or as the
+      export-style script (_cartname, _cartdat).
+  This page (the host, same origin as the files) reads those files and writes
+  the srcdoc, as Startside's page writes a widget's. The host and the frame talk
+  only by postMessage, as across any opaque origin: the host's buttons send
+  {side08: 'reset' | 'pause' | 'sound'}; the frame sends its pico8_state back
+  four times a second ({side08State: {...}}).
+
+  Served from platform/web/dist/ (make -C platform/web page copies it there):
+    cd platform/web/dist && python3 -m http.server 8000
+    http://localhost:8000/frame.html?cart=woodworm.p8.png
+    http://localhost:8000/frame.html?cartjs=woodworm.js
+  Click the frame for the keyboard.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>side-08, framed</title>
+<style>
+  html, body { margin: 0; background: #222; color: #ccc; font: 13px/1.4 system-ui, sans-serif; }
+  main { display: flex; flex-direction: column; align-items: center; padding: 16px; gap: 10px; }
+  iframe { width: 512px; height: 512px; border: 0; background: #000; }
+  #bar { display: flex; gap: 6px; }
+  #bar button { background: #333; color: #ddd; border: 1px solid #555; border-radius: 4px; padding: 4px 10px; cursor: pointer; font: inherit; }
+  #status { font-family: ui-monospace, monospace; font-size: 12px; color: #999; white-space: pre-wrap; max-width: 512px; }
+</style>
+</head>
+<body>
+<main>
+  <iframe id="widget" sandbox="allow-scripts allow-forms" title="side-08"></iframe>
+  <div id="bar">
+    <button id="b-reset">reset</button>
+    <button id="b-pause">pause</button>
+    <button id="b-sound">sound: on</button>
+    <button id="b-full">full screen</button>
+  </div>
+  <div id="status">loading</div>
+</main>
+
+<script>
+  var frame = document.getElementById('widget');
+  var statusEl = document.getElementById('status');
+  var params = new URLSearchParams(location.search);
+
+  function text(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error(url + ': ' + r.status);
+      return r.text();
+    });
+  }
+  function base64(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error(url + ': ' + r.status);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      var b = new Uint8Array(buf), s = '';
+      for (var i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+      return btoa(s);
+    });
+  }
+  // Inline script text: "</script" would end the element early.
+  function inline(js) { return '<script>' + js.replace(/<\/script/gi, '<\\/script') + '<\/script>'; }
+
+  // What runs inside the frame, after the runtime: the frame's half of the
+  // postMessage bridge.
+  function bridge() {
+    window.addEventListener('message', function (e) {
+      if (e.source !== parent || !e.data) return;
+      if (e.data.side08 === 'reset') Module.pico8Reset();
+      if (e.data.side08 === 'pause') Module.pico8TogglePaused();
+      if (e.data.side08 === 'sound') Module.pico8ToggleSound();
+    });
+    document.addEventListener('mousedown', function () { window.focus(); });
+    setInterval(function () {
+      var s = pico8_state;
+      parent.postMessage({ side08State: {
+        is_paused: s.is_paused, frame_number: s.frame_number, sound_volume: s.sound_volume,
+        side08_start_screen: s.side08_start_screen, system_messages: s.system_messages.slice(),
+        steps: side08Runtime.steps,
+        storage: (function () { try { return typeof localStorage.length; } catch (err) { return 'none (' + err.name + ')'; } })(),
+        origin: String(location.origin)
+      } }, '*');
+    }, 250);
+  }
+
+  var cartjs = params.get('cartjs');
+  var cart = params.get('cart');
+  Promise.all([
+    text('side08.single.js'),
+    text('runtime.js'),
+    cartjs ? text(cartjs) : Promise.resolve(null),
+    cart ? base64(cart) : Promise.resolve(null)
+  ]).then(function (r) {
+    var single = r[0], runtime = r[1], cartScript = r[2], cartB64 = r[3];
+    if (!cartScript && !cartB64) throw new Error('give ?cart=<file> or ?cartjs=<file>');
+    var setup = 'var Module = { canvas: document.getElementById("canvas") };\n' +
+      (cartB64 ? 'Module.side08Cart = Uint8Array.from(atob("' + cartB64 + '"), function (c) { return c.charCodeAt(0); });\n' : '');
+    frame.srcdoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
+      'html,body{margin:0;height:100%;background:#000;overflow:hidden}' +
+      'body{display:flex;align-items:center;justify-content:center}' +
+      'canvas{width:min(100vw,100vh);height:min(100vw,100vh);image-rendering:pixelated;display:block}' +
+      '</style></head><body><canvas id="canvas" oncontextmenu="event.preventDefault()"></canvas>' +
+      inline(setup) + (cartScript ? inline(cartScript) : '') + inline(single) + inline(runtime) +
+      inline('(' + bridge.toString() + ')();') + '</body></html>';
+    statusEl.textContent = 'srcdoc: ' + Math.round(frame.srcdoc.length / 1024) + ' KB';
+  }).catch(function (e) { statusEl.textContent = String(e); });
+
+  // The host's half of the bridge. The frame's origin is "null": it is known by
+  // its window, not its origin.
+  window.addEventListener('message', function (e) {
+    if (e.source !== frame.contentWindow || !e.data || !e.data.side08State) return;
+    var s = e.data.side08State;
+    document.getElementById('b-pause').textContent = s.is_paused ? 'resume' : 'pause';
+    document.getElementById('b-sound').textContent = 'sound: ' + (s.sound_volume > 0 ? 'on' : 'off');
+    statusEl.textContent = 'frame ' + s.frame_number + '  steps ' + s.steps + (s.is_paused ? '  paused' : '') +
+      (s.side08_start_screen ? '  start screen ' + s.side08_start_screen : '') +
+      '\nframe origin: ' + s.origin + '  localStorage: ' + s.storage +
+      (s.system_messages.length ? '\n' + s.system_messages.join('\n') : '');
+  });
+  function send(what) { frame.contentWindow.postMessage({ side08: what }, '*'); frame.focus(); }
+  document.getElementById('b-reset').onclick = function () { send('reset'); };
+  document.getElementById('b-pause').onclick = function () { send('pause'); };
+  document.getElementById('b-sound').onclick = function () { send('sound'); };
+  document.getElementById('b-full').onclick = function () {
+    if (document.fullscreenElement) document.exitFullscreen(); else frame.requestFullscreen();
+  };
+  document.querySelectorAll('#bar button').forEach(function (b) {
+    b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  });
+</script>
+</body>
+</html>

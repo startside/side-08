@@ -27,7 +27,9 @@ const WOODWORM = path.join(os.homedir(), 'Downloads/woodworm.p8.png');
 
 // --- the fake page -----------------------------------------------------------
 
-function makePage({ globals = {}, hooks } = {}) {
+// scripts: the page's scripts, run in order; default: runtime.js on a page
+// that set Module.canvas, with side08.node.js's factory as createSide08.
+function makePage({ globals = {}, hooks, scripts } = {}) {
   const clock = { t: 1000 };
   let rafQueue = [];
   const listeners = {};
@@ -59,30 +61,40 @@ function makePage({ globals = {}, hooks } = {}) {
     hidden: false,
     hasFocus: () => true,
     querySelector: (s) => (s === 'canvas' ? canvas : null),
+    getElementById: (id) => (id === 'canvas' ? canvas : null),
     addEventListener: on('doc:'),
   };
+  const posted = [];
+  const intervals = [];
   const context = {
     console,
     document,
+    TextDecoder,
+    atob,
+    setInterval: (fn) => intervals.push(fn),
+    parent: { postMessage: (msg) => posted.push(msg) },
+    location: { origin: 'null', search: '' },
     performance: { now: () => clock.t },
     requestAnimationFrame: (fn) => rafQueue.push(fn),
     addEventListener: on('win:'),
     fetch: async () => {
       throw new Error('no fetch in the proof');
     },
-    createSide08,
-    Module: { canvas, print: () => {}, printErr: () => {} },
+    ...(scripts ? {} : { createSide08, Module: { canvas, print: () => {}, printErr: () => {} } }),
     ...globals,
   };
+  context.window = context;
   if (hooks) context.side08Hooks = hooks;
   vm.createContext(context);
-  vm.runInContext(runtimeSrc, context, { filename: 'runtime.js' });
+  (scripts || [runtimeSrc]).forEach((src, i) => vm.runInContext(src, context, { filename: `script ${i}` }));
 
   const page = {
     context,
     canvas,
     document,
     clock,
+    posted,
+    intervals,
     rt: context.side08Runtime,
     get m() {
       return context.side08Runtime.module;
@@ -428,6 +440,43 @@ scenario('error and shutdown: the start screen, pico8_state.system_messages', as
   page.context.Module.pico8Reset();
   page.run(0.2);
   check(st.shutdown_requested === 0, 'reset clears shutdown_requested');
+});
+
+scenario('frame.html: its srcdoc plays with nothing fetched inside the frame', async (check) => {
+  // The host page's script, with a fetch that serves dist/ (and the test carts).
+  const html = readFileSync(path.join(web, 'frame.html'), 'utf8');
+  const hostJs = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
+  const els = {};
+  const el = (id) => (els[id] ||= { id, textContent: '', srcdoc: '', onclick: null, addEventListener() {}, contentWindow: {} });
+  const served = [];
+  const host = {
+    console, URLSearchParams, btoa, Uint8Array, String, Math,
+    location: { search: '?cart=test/inputtest.p8' },
+    document: { getElementById: el, querySelectorAll: () => [] },
+    addEventListener() {},
+    fetch: async (url) => {
+      served.push(url);
+      const file = url.startsWith('test/') ? path.join(root, 'test/carts', url.slice(5)) : path.join(web, url === 'runtime.js' ? 'runtime.js' : 'dist/' + url);
+      return new Response(readFileSync(file));
+    },
+  };
+  host.window = host;
+  vm.createContext(host);
+  vm.runInContext(hostJs, host);
+  for (let i = 0; i < 100 && !el('widget').srcdoc; i++) await new Promise((r) => setTimeout(r, 10));
+  const srcdoc = el('widget').srcdoc;
+  check(srcdoc.length > 800000, `srcdoc written: ${Math.round(srcdoc.length / 1024)} KB; the host fetched ${served.join(', ')}`);
+  check(!/<script/.test(srcdoc.replace(/<script>[\s\S]*?<\/script>/g, '')), 'every script inline: no <script src> in the srcdoc');
+  const inner = [...srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
+  check(inner.length === 4, `${inner.length} inline scripts: setup, side08.single.js, runtime.js, the bridge`);
+  // The frame: the fake page, fetch forbidden (it throws), no createSide08 given.
+  const page = makePage({ scripts: inner });
+  await page.rt.ready;
+  page.run(1);
+  check(Math.abs(page.rt.steps - 60) <= 1 && page.canvas.puts > 0, `${page.rt.steps} steps, drawn ${page.canvas.puts} times`);
+  page.intervals.forEach((fn) => fn());
+  const st = page.posted.at(-1)?.side08State;
+  check(st && Math.abs(st.frame_number - 60) <= 1 && st.is_paused === 0, `the bridge posts the state: ${JSON.stringify(st)}`);
 });
 
 // --- run ---------------------------------------------------------------------------
