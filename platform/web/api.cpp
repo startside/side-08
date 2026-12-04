@@ -38,6 +38,16 @@ static std::vector<uint8_t> _cartBytes;
 // stepping would resume a closed cart's Lua.
 static bool _haveCart = false;
 static bool _savesWait = false;
+// Whether the cart's main loop ran in the last step (Vm::Step() returned
+// true); true from a (re)start until a step says otherwise.
+static bool _loopRunning = false;
+// Whether a step ran since the cart (re)started: its code has run.
+static bool _codeRan = false;
+// The menu bit: newly held since the last side08_set_buttons(), not yet acted on.
+static uint8_t _heldButtons = 0;
+static bool _menuPress = false;
+// Input reads by the core during the last step (side08_frame_drawn()).
+static int _readsLastStep = 0;
 
 static bool _seedSet = false;
 static uint32_t _seedBits = 0;
@@ -80,18 +90,24 @@ static void catchCoreError() {
 // then run (which seeds from the clock and readies the cart's code to run on
 // the next step); our seed goes in after. On failure: the "no cart" state.
 static bool startKeptCart() {
-    // Leave the pause menu, as Vm::QueueCartChange() does. Toggled twice at most:
-    // the first toggle may only clear a cart's suppressPause.
-    for (int i = 0; i < 2 && _vm->IsPaused(); i++) {
-        _vm->togglePauseMenu();
-    }
     _startScreen = 0;
     _error.clear();
     _pendingError.clear();
 
+    // One rule for input on a (re)start, the core's own for a cart change:
+    // nothing pending carries over, and the core drops what it reads until O
+    // and X are released. Vm::QueueCartChange() sets that (and leaves the pause
+    // menu, sound on); the load right after takes the queued change off.
+    webhost_drop_pending();
+    _menuPress = false;
+    _vm->QueueCartChange(_cartBytes.data(), _cartBytes.size());
+
     // Closing the cart may write its save (the core's own write).
     _haveCart = _vm->LoadCart(_cartBytes.data(), _cartBytes.size(), false);
     webhost_save_forget_current_key();
+    _loopRunning = _haveCart;
+    _codeRan = false;
+    _readsLastStep = 0;
     if (!_haveCart) {
         return false;
     }
@@ -99,6 +115,31 @@ static bool startKeptCart() {
     catchCoreError(); // a syntax error: the start screen loads in the next step
     applySeed();
     return true;
+}
+
+// Whether the cart's code defined a global `name` (in its sandbox). The query
+// function removes itself: the cart's globals are left as they were.
+static bool cartDefines(const char* name) {
+    std::string code = std::string("function __side08_q() __side08_q = nil return ") + name + " ~= nil end";
+    return _vm->ExecuteLua(code, "__side08_q");
+}
+
+// The pause menu, opened or closed by the page (side08_set_paused, the menu
+// bit). Closing always closes: a suppressPause poked meanwhile is cleared first.
+// Opening is refused while the cart's loop isn't running (nothing would draw the
+// menu), and once by a cart's suppressPause, as the core does (togglePauseMenu
+// clears it and refuses).
+static void closePause() {
+    if (_vm->IsPaused()) {
+        _memory->drawState.suppressPause = 0;
+        _vm->togglePauseMenu();
+    }
+}
+
+static void openPause() {
+    if (!_vm->IsPaused() && _loopRunning) {
+        _vm->togglePauseMenu();
+    }
 }
 
 // The frame as drawn -> as shown: for an output pixel, the pixel it shows.
@@ -211,10 +252,36 @@ int side08_step(void) {
     if (_savesWait) {
         return -1;
     }
+    // A new press of the menu bit toggles the pause menu here, between steps,
+    // once: the core never sees the bit (read twice in a working step, it would
+    // also toggle twice; and a menu opened inside a step lets the cart's _draw
+    // run after the menu reset the draw state).
+    if (_menuPress) {
+        _menuPress = false;
+        if (_vm->IsPaused()) {
+            closePause();
+        } else {
+            openPause();
+        }
+    }
+
     bool wasOnCoreScreen = onCoreScreen();
+    int readsBefore = webhost_reads();
+    webhost_begin_step();
 
     bool ret = _vm->Step();
     catchCoreError();
+    _readsLastStep = webhost_reads() - readsBefore;
+    // The loop runs while the core's coroutine lives. On the step where the
+    // cart's code ends, the core still says it does (it sees the end at the
+    // next step). The code that ends without a loop does so in the cart's first
+    // step: one that read no input, of a cart with no _update, _update60 or
+    // _draw. (Code that ends later is seen one step late.)
+    _loopRunning = ret;
+    if (ret && _vm->GetFrameCount() == 1 && _readsLastStep == 0 && !onCoreScreen()) {
+        _loopRunning = cartDefines("_update60") || cartDefines("_update") || cartDefines("_draw");
+    }
+    _codeRan = true;
 
     // A step in which the core loaded a cart (a cart's own reset or load, an
     // error or a shutdown sending it to the start screen) ends with the frame
@@ -259,12 +326,27 @@ int side08_frame_count(void) {
     return _vm ? _vm->GetFrameCount() : 0;
 }
 
+int side08_frame_drawn(void) {
+    return _readsLastStep > 0 ? 1 : 0;
+}
+
+int side08_cart_fps(void) {
+    if (!_vm || !_haveCart || !_codeRan) {
+        return 0;
+    }
+    return cartDefines("_update60") ? 60 : 30;
+}
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
 
 void side08_set_buttons(int held) {
-    webhost_set_buttons((uint8_t)(held & 0xff));
+    uint8_t h = (uint8_t)(held & 0xff);
+    if ((h & 0x40) && !(_heldButtons & 0x40)) {
+        _menuPress = true;
+    }
+    _heldButtons = h;
+    webhost_set_buttons(h & ~0x40);
 }
 
 void side08_set_mouse(int x, int y, int buttons) {
@@ -272,7 +354,9 @@ void side08_set_mouse(int x, int y, int buttons) {
 }
 
 void side08_set_key(const char* key) {
-    webhost_set_key(key ? std::string(key) : std::string());
+    if (key) {
+        webhost_push_key(key);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -287,8 +371,10 @@ int side08_set_paused(int paused) {
     if (!_vm || !_haveCart) {
         return 0;
     }
-    if ((paused != 0) != _vm->IsPaused()) {
-        _vm->togglePauseMenu();
+    if (paused) {
+        openPause();
+    } else {
+        closePause();
     }
     return _vm->IsPaused() ? 1 : 0;
 }
@@ -297,8 +383,7 @@ int side08_toggle_paused(void) {
     if (!_vm || !_haveCart) {
         return 0;
     }
-    _vm->togglePauseMenu();
-    return _vm->IsPaused() ? 1 : 0;
+    return side08_set_paused(_vm->IsPaused() ? 0 : 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -311,7 +396,8 @@ uint8_t* side08_frame_indexed(void) {
     }
     uint8_t* fb = _vm->GetPicoInteralFb();
     uint8_t* map = _vm->GetScreenPaletteMap();
-    uint8_t mode = _memory->drawState.drawMode;
+    // The pause menu is drawn for the screen as it is: no screen mode.
+    uint8_t mode = _vm->IsPaused() ? 0 : _memory->drawState.drawMode;
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
             int sx, sy;
@@ -368,6 +454,10 @@ int16_t* side08_audio_fill(int samples) {
 
 uint8_t* side08_gpio(void) {
     return _memory ? _memory->hwState.gpioPins : nullptr;
+}
+
+uint8_t* side08_ram(void) {
+    return _memory ? _memory->data : nullptr;
 }
 
 // ---------------------------------------------------------------------------

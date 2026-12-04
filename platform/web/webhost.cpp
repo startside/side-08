@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <map>
+#include <deque>
 #include <vector>
 #include <stdlib.h>
 
@@ -24,8 +25,10 @@ static int16_t inMouseX = 0;
 static int16_t inMouseY = 0;
 static uint8_t inMouseBtn = 0;
 static uint8_t inMousePending = 0;
-static bool inKeyPending = false;
-static std::string inKey;
+static std::deque<std::string> inKeys;
+static const size_t KEY_QUEUE_MAX = 32;
+static int inReads = 0;
+static bool inFirstRead = true;
 
 void webhost_set_buttons(uint8_t held) {
     inPending |= held & ~inHeld;
@@ -39,9 +42,24 @@ void webhost_set_mouse(int16_t x, int16_t y, uint8_t buttons) {
     inMouseBtn = buttons;
 }
 
-void webhost_set_key(const std::string& key) {
-    inKey = key;
-    inKeyPending = key.length() > 0;
+void webhost_push_key(const std::string& key) {
+    if (key.length() > 0 && inKeys.size() < KEY_QUEUE_MAX) {
+        inKeys.push_back(key);
+    }
+}
+
+void webhost_drop_pending() {
+    inPending = 0;
+    inMousePending = 0;
+    inKeys.clear();
+}
+
+int webhost_reads() {
+    return inReads;
+}
+
+void webhost_begin_step() {
+    inFirstRead = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -163,14 +181,22 @@ void Host::forceStretch(StretchOption newStretch) {}
 InputState_t Host::scanInput() {
     // A pending bit is in KHeld too for this read, so a press and release between
     // two reads shows in btn() as well as btnp().
+    // A key only at a step's first read: the one the cart's code sees (in a
+    // working step the loop reads again in flip(), and the next step's first
+    // read replaces that before the cart looks).
+    bool key = inFirstRead && !inKeys.empty();
+    inFirstRead = false;
     InputState_t state {
         inPending, (uint8_t)(inHeld | inPending),
         inMouseX, inMouseY, (uint8_t)(inMouseBtn | inMousePending),
-        inKeyPending, inKeyPending ? inKey : std::string("")
+        key, key ? inKeys.front() : std::string("")
     };
+    if (key) {
+        inKeys.pop_front();
+    }
     inPending = 0;
     inMousePending = 0;
-    inKeyPending = false;
+    inReads++;
     return state;
 }
 

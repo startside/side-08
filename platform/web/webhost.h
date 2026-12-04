@@ -11,10 +11,18 @@
 
 // --- Input -----------------------------------------------------------------
 
-// Player 0's held buttons. A bit newly held is pending until the next read.
+// Player 0's held buttons, the menu bit taken out (api.cpp handles it). A bit
+// newly held is pending until the next read.
 void webhost_set_buttons(uint8_t held);
 void webhost_set_mouse(int16_t x, int16_t y, uint8_t buttons);
-void webhost_set_key(const std::string& key);
+// A key typed: queued (32 at most), one given at the first read of a step.
+void webhost_push_key(const std::string& key);
+// Forget the pending presses, clicks and keys (a cart starts).
+void webhost_drop_pending();
+// How many times the core read the input so far.
+int webhost_reads();
+// A step begins (its first read may give a key).
+void webhost_begin_step();
 
 // --- Saves -----------------------------------------------------------------
 

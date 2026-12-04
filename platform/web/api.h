@@ -17,7 +17,9 @@
 //     themselves (offsets) stay valid as each function says.
 //   - Strings in and out are UTF-8, NUL-terminated.
 //   - The core writes text to stdout (Module.print): a cart's printh(), and the
-//     message of a cart's error (see side08_error()).
+//     message of a cart's error (see side08_error()). Module.print is called
+//     from inside side08_step() (or side08_load_cart(), side08_reset()): a print
+//     handler must not call any side08_* function; queue the text instead.
 //
 // The loop is the page's: 60 steps a second for every cart, by the clock (a 30
 // fps cart works on every other step). Before each step: set the input. After
@@ -58,6 +60,9 @@ SIDE08_API void side08_free(uint8_t* ptr);
 // 32,768-byte ROM itself (an export's _cartdat). The bytes are copied and kept
 // for side08_reset(). Leaves the pause menu and fake-08's start screen. Frame
 // count 0 after it; the cart's code, _init included, runs in the next step.
+// Input, the same on every load and reset (and as on the core's own reset): the
+// presses, clicks and keys still pending are dropped, and the core ignores the
+// buttons (all of them) until O and X are both released.
 //
 // 1 when the cart loaded and started. 0 when the bytes are not a cart (they are
 // parsed before anything is closed): nothing changes, the cart already running
@@ -68,8 +73,8 @@ SIDE08_API int side08_load_cart(const uint8_t* data, int size);
 
 // Restarts the cart from its kept bytes, at once (no step of the old cart
 // first), the seed applied after it; frame count 0 after it, so N steps later it
-// is N. Leaves the pause menu and fake-08's start screen. 1 on success; 0 when
-// no cart is loaded. (A cart's own extcmd("reset") and the pause menu's "reset
+// is N. Leaves the pause menu and fake-08's start screen. Input as on a load
+// (above). 1 on success; 0 when no cart is loaded. (A cart's own extcmd("reset") and the pause menu's "reset
 // cart" restart it too, from the same bytes, inside a step.)
 SIDE08_API int side08_reset(void);
 
@@ -92,15 +97,30 @@ SIDE08_API void side08_clear_seed(void);
 // Returns:
 //    1  stepped;
 //    2  stepped, and the core reports the cart's main loop is not running: its
-//       code ended without _update/_draw (the last frame stays), or it failed
-//       in this step (see side08_start_screen());
+//       code ended without _update/_draw (the last frame stays; the core sees
+//       it, and 2 comes, from the step after the one the code ran in), or it
+//       failed in this step (see side08_start_screen());
 //    0  not stepped: no cart loaded;
 //   -1  not stepped: waiting for saves (side08_saves_wait()).
 SIDE08_API int side08_step(void);
 
 // Steps since the cart (re)started: 0 right after a load or reset. A cart's
 // time() is this over 60, as of the step it is read in: 1 in the 60th step.
+// Both count the steps spent in the pause menu too (PICO-8 may not: phase 5).
 SIDE08_API int side08_frame_count(void);
+
+// 1 when the last step ran a frame of the cart (its _update/_update60 and _draw,
+// or up to a cart's own flip()) or drew the pause menu: the screen may have
+// changed. 0 for a 30 fps cart's empty step, a cart whose code has ended, no
+// step yet since a load or reset. A page may present a frame only then; the
+// frame functions give the screen as it is either way. (Measured as: the step
+// read the input, which the cart's loop and the menu do once a frame.)
+SIDE08_API int side08_frame_drawn(void);
+
+// The cart's rate: 60 when it defines _update60, 30 otherwise (a cart with
+// _update, or only _draw); 0 before the cart's code has run (before the first
+// step after a load or reset). Either way the page steps 60 times a second.
+SIDE08_API int side08_cart_fps(void);
 
 // ===========================================================================
 // Input (player 0; players 1-7 need a core change)
@@ -108,19 +128,24 @@ SIDE08_API int side08_frame_count(void);
 
 // The buttons held now, as pico8_buttons[0]: 0x1 left, 0x2 right, 0x4 up,
 // 0x8 down, 0x10 O, 0x20 X, 0x40 menu. Call whenever they change (or before
-// every step). The rule: a bit newly held (not held at the previous call) is
-// pending until the core's next read of the input (Host::scanInput(), made by
-// the cart's loop, not by every step), which gives it as pressed (btnp) and held
-// (btn), once; later reads give only what is still held. So:
+// every step). The rule for 0x1-0x20: a bit newly held (not held at the
+// previous call) is pending until the core's next read of the input
+// (Host::scanInput(), made by the cart's loop, not by every step), which gives
+// it as pressed (btnp) and held (btn), once; later reads give only what is
+// still held. So:
 //   - a press landing on a 30 fps cart's empty step is read on the next working
 //     step;
-//   - a press and release between two steps is still read once;
-//   - the menu bit, read twice in a working step (before _update and in flip()),
-//     toggles the pause menu once per press.
+//   - a press and release between two steps is still read once, by btn() too.
 // The core repeats btnp() for a held button (after 15 reads, then every 4).
-// After the pause menu closes, or a cart change the core makes itself (a
-// cart's reset, the menu's "reset cart"), it drops what it reads until O and X
-// are released.
+// After the pause menu closes, a load or reset, or a cart change the core makes
+// itself (a cart's reset, the menu's "reset cart"), it ignores the buttons
+// until O and X are released.
+//
+// The menu bit (0x40) never reaches the core (a cart's btn(6)/btnp(6) are
+// false, as they already were in fake-08). A new press of it (newly held at a
+// call) toggles the pause menu at the start of the next side08_step(), once,
+// as side08_toggle_paused() does: holding it does nothing more, and the step
+// that opens the menu draws the menu, not the cart.
 SIDE08_API void side08_set_buttons(int held);
 
 // The mouse, as pico8_mouse: x, y in screen pixels (0-127), buttons 0x1 left,
@@ -129,8 +154,11 @@ SIDE08_API void side08_set_buttons(int held);
 // devkit mode (poke(0x5f2d, 1)), as PICO-8: stat(32), stat(33), stat(34).
 SIDE08_API void side08_set_mouse(int x, int y, int buttons);
 
-// A key typed, for a devkit-mode cart's stat(30)/stat(31): one character, UTF-8,
-// given at the next read; a second call before it replaces the first.
+// A key typed, for a devkit-mode cart's stat(30)/stat(31): one character as
+// the cart would see it, UTF-8; Enter is "\r", Backspace "\b", Tab "\t".
+// Queued (32 at most; more are dropped); a step gives the cart one, the next in
+// the queue, at its first read of the input (before _update/_update60): a
+// cart's stat(30) sees one key a frame, a 30 fps cart one every other step.
 SIDE08_API void side08_set_key(const char* key);
 
 // ===========================================================================
@@ -141,13 +169,19 @@ SIDE08_API void side08_set_key(const char* key);
 // draws over the cart, and the sound is silent).
 SIDE08_API int side08_is_paused(void);
 
-// Opens (1) or closes (0) the pause menu, as pico8SetPaused(p): toggles only
-// when the state differs, then returns the state after (1 open, 0 closed).
-// Opening can be refused: a cart that poked 0x5f30 (suppressPause) refuses one
-// opening, which clears it. 0 with no cart.
+// Opens (1) or closes (0) the pause menu, as pico8SetPaused(p), at once (between
+// steps); returns the state after (1 open, 0 closed).
+//   - Closing always closes (a suppressPause the cart poked is cleared first).
+//   - Opening is refused once by a cart that poked 0x5f30 (suppressPause), which
+//     it clears, as the core does; so set_paused(1) twice forces the pause.
+//   - Opening is refused while the cart's loop isn't running (its code ended
+//     without _update/_draw: nothing would draw the menu); see side08_step().
+//   - Nothing happens when the state is already the one asked.
+// 0 with no cart.
 SIDE08_API int side08_set_paused(int paused);
 
-// Toggles it, as pico8TogglePaused(); returns the state after, as above.
+// As pico8TogglePaused(): side08_set_paused(!side08_is_paused()), with its rules
+// (closing always works; opening can be refused); returns the state after.
 SIDE08_API int side08_toggle_paused(void);
 
 // ===========================================================================
@@ -162,6 +196,8 @@ SIDE08_API int side08_toggle_paused(void);
 //   129, 130, 131  flip horizontally / vertically / both;
 //   133, 134, 135  rotate 90, 180, 270 degrees clockwise;
 //   anything else  as drawn.
+// While the pause menu is open, no screen mode: the menu is drawn for the
+// screen as it is.
 // RGBA (65,536 bytes, alpha 255), or one byte a pixel with the screen colour
 // (0-15, 128-143) to look up in side08_palette_rgba() (144 RGBA entries; 16-127
 // unused). The pointers stay valid; the contents change at the next call.
@@ -181,14 +217,26 @@ SIDE08_API int side08_audio_max(void);
 
 // Mixes the next `samples` samples (1 to side08_audio_max(); more is cut to the
 // max, 0 or less gives none) and returns a pointer to them: mono, signed 16-bit,
-// 22050 Hz. Valid until the next call. Silence while the pause menu is open.
+// 22050 Hz. Valid until the next side08_* call: copy them out (slice() from a
+// fresh HEAPU8/HEAP16 view) before posting them to a worklet. Silence while the
+// pause menu is open.
 //
 // The pull rule: music and sound effects move forward only by the samples
-// pulled, never by steps. Pull what the audio output needs (phase 3: enough to
-// keep about 100 ms queued, after each step). What a cart sees of the sound
-// (stat(46) to stat(56): the sfx and notes playing, the music pattern and its
-// position; a music() fade ending) depends on how many samples were pulled
-// before each step, and so can the frame and its hash.
+// pulled, never by steps. What a cart sees of the sound (stat(46) to stat(57):
+// the sfx and notes playing, the music pattern and its position, whether music
+// plays; a music() fade ending) depends on how many samples were pulled before
+// each step, and so can the frame.
+//
+// So the page always pulls, by the audio clock when there is one, by the wall
+// clock when there isn't:
+//   - with an audio output, what keeps about 100 ms queued, after each step
+//     (phase 3);
+//   - before there is one (no gesture yet, no AudioContext, the worklet not
+//     ready, or it stalls) 22050 samples a second of elapsed time, after each
+//     step, thrown away; so the music and stat(46-57) never freeze;
+//   - muting is a gain at the output, never "stop pulling".
+// A page's frames therefore follow its own clock: for a cart that reads the
+// sound's state, they won't match the hashes of the canonical schedule below.
 //
 // The canonical schedule, for reproducible runs (the tools, the proofs): after
 // every side08_step() that stepped (returned 1 or 2) and left
@@ -205,6 +253,12 @@ SIDE08_API int16_t* side08_audio_fill(int samples);
 // 128 bytes between steps. The pointer stays valid; the core clears the bytes
 // when a cart starts.
 SIDE08_API uint8_t* side08_gpio(void);
+
+// The cart's whole memory, 0x0000-0xffff (65,536 bytes), as peek/poke see it;
+// same rules as side08_gpio(). For a page: 0x5f2d is the devkit flags the cart
+// set, bit 0 (0x1) mouse and keyboard on, bit 2 (0x4) pointer lock asked
+// (pico8_state.request_pointer_lock).
+SIDE08_API uint8_t* side08_ram(void);
 
 // ===========================================================================
 // Saves (cartdata)
@@ -253,11 +307,11 @@ SIDE08_API int side08_save_flush(void);
 // Whether the core left the cart for fake-08's start screen (drawn as the frame,
 // with an empty cart list; side08_reset() brings the cart back):
 //   0  no: the cart runs (or no cart is loaded);
-//   1  the cart failed: an error in its code (syntax or runtime);
+//   1  the cart failed: an error in its code (syntax or runtime), a cartdata()
+//      key over 64 characters included (an error in the core's own Lua);
 //   2  the cart asked to stop: extcmd("shutdown") (pico8_state.shutdown_requested).
-//      Also, today, a cartdata() the core refuses (a key over 64 characters, a
-//      fifth key): the core sends the cart to its start screen and keeps no
-//      trace of why.
+//      Also, today, a fifth cartdata() key: the core refuses it by sending the
+//      cart to its start screen and keeps no trace of why.
 SIDE08_API int side08_start_screen(void);
 
 // With side08_start_screen() == 1, the error's text as the core keeps it. The
