@@ -61,22 +61,28 @@
 // the queue is flushed, the old cart's sound stops at once.
 //
 // --- Held, suspended ------------------------------------------------------------
-// Held (Module.side08Start === 'held', until side08Runtime.begin(cart)): no
-// context made or adopted, no animation frame asked for, nothing pulled. A
-// gesture then is remembered; once begun (the first hook runtime.js calls:
-// suspend, load or beforeFirstStep) the context is made as at that gesture,
-// which the browser may allow then (Chrome: the page had a gesture) or leave
-// to the next gesture (suspended until one, as at the start).
-// Suspended (the suspend hook: side08Runtime.suspend()): the context is
-// suspended (ctx.suspend()), the worklet's queue flushed and told {idle} (it
-// asks for nothing; no steps, no pulls), and our own animation-frame watch
-// stops. A gesture while suspended doesn't resume the context; it is
-// remembered for resume. Resume (the resume hook): ctx.resume() when the
-// context ran before the suspend; refused (or not running a second later),
-// the sound waits for the next gesture, as at the start, said in
-// system_messages. The watch starts again. The queue starts empty: the first
-// step refills its target, one pull, as after a hidden page; the time away
-// was dropped by the loop (info.dropped), so nothing is caught up.
+// Held (Module.side08Start === 'held', read whenever it matters, until
+// side08Runtime.begin(cart)): no context made or adopted, no animation frame
+// asked for, nothing pulled. A gesture then is remembered; once begun (the
+// first hook runtime.js calls: suspend, load or beforeFirstStep; or, for an
+// audio.js loaded after begin(), side08Runtime.module seen set, at load, at
+// a gesture or a step) the context is made as at that gesture, which the
+// browser may allow then (Chrome: the page had a gesture) or leave to the
+// next gesture (suspended until one, as at the start).
+// Suspended (the suspend hook: side08Runtime.suspend()): no pulls (afterStep
+// does nothing, whoever suspends: a hook, Module.print), the worklet's queue
+// flushed and told {idle}, and our own animation-frame watch stops. Our own
+// context (made at a gesture) is suspended (ctx.suspend()); the page's own
+// pico8_audio_context is the page's: never suspended or resumed by us, only
+// not fed. A gesture while suspended doesn't resume anything; it is
+// remembered for resume. Resume (the resume hook): ctx.resume() on our
+// context whenever the sound was wanted running (it ran, or a gesture asked
+// for it: the intent, not the state of the moment, since a context changes
+// state only once suspend() or resume() resolves); refused (or not running a
+// second later), the sound waits for the next gesture, as at the start, said
+// in system_messages. The watch starts again. The queue starts empty: the
+// first step refills its target, one pull, as after a hidden page; the time
+// away was dropped by the loop (info.dropped), so nothing is caught up.
 //
 // --- What it gives --------------------------------------------------------------
 //   window.side08Audio.stats(): { mode ('output' or 'time'), context (its state
@@ -135,11 +141,19 @@
   const hooks = (g.side08Hooks = g.side08Hooks || {});
   for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume']) if (!Array.isArray(hooks[k])) hooks[k] = [];
 
-  // Held until side08Runtime.begin(cart): read as runtime.js reads it.
-  let begun = !(g.Module && g.Module.side08Start === 'held');
+  // Held until side08Runtime.begin(cart): Module.side08Start read each time,
+  // as it may be set after us; begun once a hook from begin() on came, or the
+  // module is seen made (audio.js loaded after begin()).
+  let begun = false;
+  const heldNow = () => {
+    if (begun) return false;
+    const r = g.side08Runtime;
+    return !!(g.Module && g.Module.side08Start === 'held') && !(r && r.module);
+  };
   let suspended = !!(g.pico8_state && g.pico8_state.side08_suspended); // a suspend() made before we loaded
   let gestured = false; // a gesture came while held or suspended: acted on once begun and running
-  let ranBefore = false; // the context was running when suspended
+  let ours = false; // ctx was made here (not the page's pico8_audio_context)
+  let wanted = false; // our context is wanted running (it ran, or a gesture resumed it)
 
   let ctx = null; // the AudioContext
   let gain = null;
@@ -285,6 +299,8 @@
       }
     }
     ctx = null;
+    ours = false;
+    wanted = false;
     gain = null;
     node = null;
     rep = null;
@@ -298,11 +314,12 @@
   // A gesture in this document: make the context (or adopt the page's), resume it.
   // Held or suspended: remembered, not acted on (no context made or resumed).
   function gesture() {
-    if (!begun || suspended) {
+    if (heldNow() || suspended) {
       gestured = true;
       return;
     }
     gestured = false;
+    markBegun();
     if (ctx && ctx.state === 'closed') drop();
     adopt();
     if (!ctx && !noContext) {
@@ -315,12 +332,14 @@
           const c = new AC();
           g.pico8_audio_context = c;
           setup(c);
+          ours = true;
         } catch (e) {
           noContext = true;
           fail('AudioContext', e);
         }
       }
     }
+    if (ours && ctx && ctx.state !== 'closed') wanted = true; // asked for at a gesture
     if (ctx && ctx.state !== 'running' && ctx.state !== 'closed' && typeof ctx.resume === 'function') {
       try {
         const p = ctx.resume();
@@ -448,6 +467,10 @@
   }
 
   function afterStep(rt, result, info) {
+    markBegun(); // audio.js loaded after begin(): the steps say so
+    // suspended within this step (a hook before this one, Module.print, a
+    // 'cart' load): nothing pulled, the worklet stays idle
+    if (suspended) return;
     // a hook before this one trapped: the step's sound is not pulled
     if (crashed()) {
       idle();
@@ -539,7 +562,7 @@
       g.addEventListener(type, gesture, { capture: true, passive: true });
     }
   }
-  if (begun) adopt();
+  if (!heldNow()) adopt();
 
   // A trap stops the steps, so no afterStep says it: watched once a frame,
   // from the start (held: from begin()), not while suspended.
@@ -547,12 +570,16 @@
   let watchId = 0;
   const watch = () => {
     if (!watching) return;
+    if (heldNow()) {
+      watching = false; // held set after we loaded: from begin() on
+      return;
+    }
     watchId = g.requestAnimationFrame(watch); // first: nothing below can stop it
     if (crashed()) idle();
     watchFrames(g.performance.now());
   };
   function startWatch() {
-    if (watching || !begun || suspended || typeof g.requestAnimationFrame !== 'function') return;
+    if (watching || heldNow() || suspended || typeof g.requestAnimationFrame !== 'function') return;
     watching = true;
     watchId = g.requestAnimationFrame(watch);
   }
@@ -563,7 +590,8 @@
     watchId = 0;
   }
 
-  // Begun (held: the first hook runtime.js calls from begin() on).
+  // Begun (held: the first hook runtime.js calls from begin() on, or the
+  // module seen made). Once; not before anything is begun.
   function markBegun() {
     if (begun) return;
     begun = true;
@@ -571,10 +599,10 @@
     startWatch();
     if (gestured && !suspended) gesture();
   }
-  if (!begun) {
-    hooks.beforeFirstStep.push(() => markBegun());
-    hooks.load.push(() => markBegun());
-  }
+  // (held may be set after us: listened for whatever it says now; once the
+  // first step began, runtime.js warns of a late beforeFirstStep hook: not then)
+  if (hooks.beforeFirstStep.push === Array.prototype.push) hooks.beforeFirstStep.push(() => markBegun());
+  hooks.load.push(() => markBegun());
 
   hooks.suspend.push(() => {
     const was = suspended;
@@ -589,7 +617,8 @@
     idle();
     live = false;
     carry = 0;
-    ranBefore = !!ctx && ctx.state === 'running';
+    if (!ours) return; // the page's context: the page's, left as it is
+    if (ctx && ctx.state === 'running') wanted = true;
     if (ctx && ctx.state !== 'closed' && typeof ctx.suspend === 'function') {
       try {
         const p = ctx.suspend();
@@ -607,7 +636,9 @@
     ctxSeen = -1; // the audio clock stood still while suspended: not a stall
     frameCt = -1;
     const c = ctx;
-    if (c && ranBefore && c.state !== 'running' && c.state !== 'closed' && typeof c.resume === 'function') {
+    // Always resumed when wanted: its state may still be the one before a
+    // suspend() or resume() not yet resolved.
+    if (c && ours && wanted && c.state !== 'closed' && typeof c.resume === 'function') {
       let told = false;
       const refused = (why) => {
         if (told || ctx !== c || suspended || c.state === 'running') return;
@@ -631,7 +662,6 @@
     } else if (gestured) {
       gesture(); // one came while suspended
     }
-    ranBefore = false;
     startWatch();
   });
   startWatch();
