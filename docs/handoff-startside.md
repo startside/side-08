@@ -113,8 +113,9 @@ Your seven points, answered as `docs/plans/widget-feedback.md` plans them. **Lan
   A signal from `begin()` itself is next on side-08's side, so the context is made within the click.
 - **Browser checks:** held until ▶, no animation frames behind a cover, resume with sound, eject during a pending
   start, Tab leaving Woodworm. Chrome first, then Firefox and Safari.
-- **Dank Tomb:** it errors when pressing up after the start. We need `pico8_state.side08_error` from that moment and
-  the cart file you play (side-08 never fetches from the BBS) to reproduce it.
+- **Dank Tomb: fixed.** It errored a few seconds into the tomb (`field 'qj' (a nil value)`): side-08's Lua answered
+  a missing field of any table with the cart's global of that name. Now only `_ENV` falls back to the PICO-8 API, as
+  in PICO-8 (z8lua 5d5fe8cb, with a test). A kept listing replays the walk.
 
 ## What was proved
 
