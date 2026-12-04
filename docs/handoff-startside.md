@@ -105,7 +105,7 @@ In Chrome, in `frame.html` (opaque origin, no storage):
 ## Not done, or not checked
 
 - **The widget itself.** Its name and description must say which player each PICO-8 widget uses. Start from
-  WIDGET-142's widget, branch `camille-405-pico8`.
+  Startside's `main` (WIDGET-142's widget, merged).
 - **Gamepads and full screen in the frame.** Untested. A frame may need its page's leave for these (the iframe's
   `allow` attribute, e.g. `gamepad; fullscreen`); `frame.html` sets none.
 - **Other browsers.** Only Chrome was tried. Firefox and Safari remain, especially the Blob URL worklet in an

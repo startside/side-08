@@ -14,6 +14,9 @@ anything, even a small fix:
   what landed. **The lead writes no code**, not even a one-line fix: it briefs an agent. The lead may write docs
   and plans.
 - **Agents build**, each from a brief, in its own branch or worktree.
+- **A new worktree has no `libs/z8lua`** (a submodule), and the sandbox refuses `git submodule update` from a
+  local path. Brief agents to copy it from the main checkout (`rsync -a ~/Dev/side-08/libs/z8lua/ libs/z8lua/`)
+  and never commit it.
 
 ## How work lands (no asking, but no shortcuts)
 
