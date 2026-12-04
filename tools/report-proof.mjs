@@ -18,6 +18,12 @@
 //      only, said so, no difference picture; a file that is not a PNG is said
 //      unreadable; a picture named for no moment is listed.
 //   6. The person's pictures are still there after the report is written again.
+//   7. What must not read as a wrong count (each ends not aligned, or flagged):
+//      a dark frame at 1.25x and 1.5x; the screen shifted one pixel on a black
+//      page and on a grey one. A Display-P3 picture (sRGB values converted, an
+//      iCCP chunk named Display P3) reads with 0, and 7 changed pixels as 7; the
+//      page names the profile. Any file in embed/ no moment names is listed; a
+//      folder that isn't a report's is refused.
 //
 // Its files go to tools/out/report-proof/ (not committed).
 
@@ -27,7 +33,7 @@ import { deflateSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodePng, crc32 } from './lib/png.mjs';
-import { readPng, PALETTE, MARK } from './lib/picture.mjs';
+import { readPng, snap, PALETTE, MARK } from './lib/picture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -76,7 +82,7 @@ const report = () => {
 const moment = (r, name) => r.json.moments.find((m) => m.name === name);
 
 // PNG writer for the fake pictures: RGBA (colour type 6), as screenshots are.
-function pngRgba(rgba, w, h) {
+function pngRgba(rgba, w, h, icc = null) {
   const chunk = (type, data) => {
     const b = Buffer.alloc(12 + data.length);
     b.writeUInt32BE(data.length, 0);
@@ -92,7 +98,7 @@ function pngRgba(rgba, w, h) {
   ihdr.writeUInt32BE(h, 4);
   ihdr[8] = 8;
   ihdr[9] = 6;
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), ...(icc ? [chunk('iCCP', Buffer.concat([Buffer.from(icc + '\0\0', 'latin1'), deflateSync(Buffer.from('not a real profile'))]))] : []), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 // side-08's x4 picture folded back to the 128x128 frame.
 function frameOf(file) {
@@ -218,6 +224,109 @@ check(['first', 'second', 'third', 'fourth'].every((n) => existsSync(path.join(r
   const a = readPng(readFileSync(path.join(rep, 'embed/first.png')));
   const b = readPng(readFileSync(path.join(rep, 'side08/first.png')));
   check(a.width === 37 + 384 + 50 && b.width === 512 && b.rgba.equals(decodePng(readFileSync(path.join(rep, 'side08/first.png'))).rgba), 'readPng reads RGBA and RGB PNGs as png.mjs does');
+}
+
+// 7. Fail safe.
+{
+  const dark = side('first');
+  let dk = 0;
+  for (let i = 0; i < dark.length; i += 4) if (dark[i] === 2 && dark[i + 1] === 4 && dark[i + 2] === 8) dk++;
+  check(dk > 128 * 128 * 0.7, `the first moment is a dark frame (${Math.round((100 * dk) / 16384)}% black)`);
+  const one = (name, file) => {
+    writeFileSync(path.join(rep, 'embed/first.png'), file);
+    return moment(report(), 'first');
+  };
+  for (const s of [1.25, 1.5]) {
+    const { img, w, h } = fake(asEmbed(dark), s, 20, 20, 20, 20);
+    const m = one(`${s}x`, pngRgba(img, w, h));
+    check(m.status === 'unaligned', `a dark frame at ${s}x: ${m.status}${m.why ? ` (${m.why})` : `, ${m.count}`}`);
+  }
+  // shifted one screen pixel right: what the embed would draw if it were off by one
+  const shifted = Buffer.alloc(dark.length);
+  for (let y = 0; y < 128; y++) {
+    for (let x = 0; x < 128; x++) {
+      const d = (y * 128 + x) * 4;
+      if (x === 0) [shifted[d], shifted[d + 1], shifted[d + 2]] = [2, 4, 8];
+      else dark.copy(shifted, d, d - 4, d);
+      shifted[d + 3] = 255;
+    }
+  }
+  for (const [bg, label] of [[[0, 0, 0], 'a black page'], [[40, 40, 48], 'a grey page']]) {
+    const s = 4;
+    const W = 128 * s + 80;
+    const img = Buffer.alloc(W * W * 4);
+    const f = asEmbed(shifted);
+    for (let y = 0; y < W; y++) {
+      for (let x = 0; x < W; x++) {
+        const d = (y * W + x) * 4;
+        const u = Math.floor((x - 40) / s);
+        const v = Math.floor((y - 40) / s);
+        if (u >= 0 && v >= 0 && u < 128 && v < 128) f.copy(img, d, (v * 128 + u) * 4, (v * 128 + u) * 4 + 3);
+        else [img[d], img[d + 1], img[d + 2]] = bg;
+        img[d + 3] = 255;
+      }
+    }
+    const m = one(label, pngRgba(img, W, W));
+    const flagged = m.status !== 'compared' || m.ambiguous.length > 0;
+    check(flagged && !(m.status === 'compared' && m.count === 0 && !m.ambiguous.length), `the screen one pixel off, on ${label}: ${m.status}${m.status === 'compared' ? `, ${m.count} as placed, edge ambiguous: ${JSON.stringify(m.ambiguous)}` : ` (${m.why})`}`);
+  }
+  // Display P3: the values a P3 Mac's screenshot holds for the sRGB colours.
+  const lin = (c) => ((c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const enc = (c) => Math.round(255 * Math.min(1, Math.max(0, c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)));
+  const M = [[0.8225, 0.1774, 0], [0.0332, 0.9669, 0], [0.0171, 0.0724, 0.9108]];
+  const p3 = (img) => {
+    for (let i = 0; i < img.length; i += 4) {
+      const l = [lin(img[i]), lin(img[i + 1]), lin(img[i + 2])];
+      for (let r = 0; r < 3; r++) img[i + r] = enc(M[r][0] * l[0] + M[r][1] * l[1] + M[r][2] * l[2]);
+    }
+    return img;
+  };
+  {
+    // A frame of many colours (test/carts/memgrowtest.p8: squares of all 16), its own report.
+    const p3dir = path.join(out, 'p3');
+    const p3script = path.join(out, 'p3.txt');
+    writeFileSync(p3script, '#: Wait half a second.\nwait 30\nmoment squares\n#: The same.\nmoment changed\n');
+    const p3report = () => {
+      const x = spawnSync(process.execPath, [path.join(here, 'report.mjs'), path.join(root, 'test/carts/memgrowtest.p8'), p3script, '--out', p3dir], { cwd: root, encoding: 'utf8' });
+      if (x.status !== 0) throw new Error(`report.mjs: exit ${x.status}\n${x.stderr}`);
+      return { html: readFileSync(path.join(p3dir, 'index.html'), 'utf8'), json: JSON.parse(readFileSync(path.join(p3dir, 'report.json'), 'utf8')) };
+    };
+    p3report();
+    const sq = frameOf(path.join(p3dir, 'side08/squares.png'));
+    mkdirSync(path.join(p3dir, 'embed'), { recursive: true });
+    const raw = fake(asEmbed(sq), 4, 30, 30, 30, 30);
+    writeFileSync(path.join(p3dir, 'embed/squares.png'), pngRgba(p3(Buffer.from(raw.img)), raw.w, raw.h, 'Display P3'));
+    const g = asEmbed(sq);
+    const at = [[5, 5], [60, 20], [100, 100], [20, 90], [64, 64], [120, 3], [3, 120]];
+    for (const [x, y] of at) {
+      const i = (y * 128 + x) * 4;
+      const was = PALETTE.findIndex((c) => c[0] === sq[i] && c[1] === sq[i + 1] && c[2] === sq[i + 2]);
+      [g[i], g[i + 1], g[i + 2]] = PALETTE[was === 8 ? 12 : 8];
+    }
+    const b = fake(g, 4, 30, 30, 30, 30);
+    writeFileSync(path.join(p3dir, 'embed/changed.png'), pngRgba(p3(b.img), b.w, b.h, 'Display P3'));
+    writeFileSync(path.join(p3dir, 'embed/notes.txt'), 'a stray file');
+    const r2 = p3report();
+    const s2 = r2.json.moments.find((m) => m.name === 'squares');
+    const s3 = r2.json.moments.find((m) => m.name === 'changed');
+    // Read raw as sRGB, the P3 values would differ in many pixels: the proof of the need.
+    const naive = snap(readPng(readFileSync(path.join(p3dir, 'embed/squares.png'))).rgba);
+    let wrong = 0;
+    const sqIdx = snap(sq);
+    for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) if (naive[(30 + y * 4 + 2) * (512 + 60) + 30 + x * 4 + 2] !== sqIdx[y * 128 + x]) wrong++;
+    check(wrong > 500, `the P3 picture read raw as sRGB would differ in ${wrong} pixels`);
+    check(s2.status === 'compared' && s2.count === 0 && /fitted colour map/.test(s2.colour), `Display P3 at 4x: ${s2.status}, ${s2.count} differ, colours ${s2.colour}`);
+    check(s3.status === 'compared' && s3.count === 7, `Display P3 with 7 pixels changed: ${s3.count} differ`);
+    check(r2.html.includes('ICC profile &#39;Display P3&#39;'), "the page names the picture's profile");
+    check(r2.json.stray.includes('notes.txt'), 'a file in embed/ that is not a PNG and no moment names is listed');
+  }
+  {
+    const other = path.join(out, 'not-a-report');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(path.join(other, 'keep.txt'), 'mine');
+    const x = spawnSync(process.execPath, [path.join(here, 'report.mjs'), cart, script, '--out', other], { cwd: root, encoding: 'utf8' });
+    check(x.status === 2 && /not a report folder/.test(x.stderr) && readFileSync(path.join(other, 'keep.txt'), 'utf8') === 'mine', 'a folder holding other files and no report.json is refused, untouched');
+  }
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');

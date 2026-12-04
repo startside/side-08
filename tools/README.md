@@ -226,28 +226,41 @@ reports/<cart>/
   diff/<moment>.png     the pixels that differ: magenta; side-08's frame in dim grey where they agree, 4x
 ```
 
-The person saves each picture as `embed/<moment>.png` and runs the report again. Without one, the page shows a
-"take this picture" box with the file name. A picture named for no moment is listed. The page itself says how to
-take the pictures.
+The person saves each picture as `embed/<moment>.png` and runs the report again. The tool remakes `side08/` and
+`diff/` each time, only in a folder it made or wrote a `report.json` in; any other `--out` with files in it is refused. Without a picture, the page shows a
+"take this picture" box with the file name. Any file in `embed/` that no moment names is listed. The page itself says how to
+take the pictures, in a private window or a fresh browser profile (a reload doesn't clear what a cart saved).
 
 ### Reading the person's picture
 
-A screenshot of the page is fine: the tool finds the 128x128 screen in it.
+A screenshot of the page is fine: the tool finds the 128x128 screen in it. Where it can't be sure, it says so and
+shows the pictures side by side, rather than give a count that may be wrong.
 
 - Any PNG a screenshot tool writes (`lib/picture.mjs`: grey, RGB, palette, with alpha, 8 or 16 bits; not interlaced).
-- Each pixel is read as the nearest of PICO-8's 32 screen colours (within a distance of 48), so a black of (0,0,0)
-  against side-08's (2,4,8), or a small colour-profile shift, isn't counted as a difference. Pixels differ when their
-  PICO-8 colours differ.
-- The screen is searched at every whole-number scale k, from the largest that fits down to 1. For each k: the places
-  whose sample points (both sides of side-08's colour changes, and a spread grid) match side-08's frame best, then the
-  one whose blocks match best. It's taken only if (else the page says why and shows the two side by side only):
-  every k x k block is one colour (at most 2 % of the blocks next to a change of colour, and 0.5 % of all, are not);
-  some run of one colour, inside the screen, is narrower than 2k (one screen pixel); 98 % of the pixels are near a
-  PICO-8 colour; and at least half the pixels match side-08. A smoothed picture or one at a scale that isn't a whole
-  number fails the first two.
+  Its colour chunks (`iCCP`'s profile name, `sRGB`, `gAMA`) are read and named on the page.
+- **Where**, from shapes, not colours: side-08's neighbouring pixels that differ in colour should differ in the
+  picture, and those beside them that are one colour should be one colour (within 30 of RGB). That holds through any
+  colour profile. Every whole-number scale k is tried, from the largest that fits down to 1: every place on a sample
+  of those pairs, then the best few hundred on all of them, at each block's centre and corners (a place off the grid
+  by part of a block loses). It's taken only if, at that place, at least 80 % of side-08's changes of colour are in
+  the picture, and 80 % of all the pairs agree; the k x k blocks next to a change of colour are one colour (at most 2
+  and 2 % of them aren't); and some run of one colour, inside the screen, is narrower than 2k (one screen pixel). A
+  scale that isn't a whole number, a smoothed picture, or a mostly dark screen read at the wrong scale fails these.
+- **Colours**, through a map fitted on the picture: a 3x3 matrix in linear light (sRGB's curve, which Display P3
+  shares) from the picture's colours to side-08's palette, by least squares over the distinct (picture colour,
+  side-08 colour) pairs, refitted twice without the pairs it misses (real differences), pulled towards no change. A
+  Display-P3 screenshot holds other values than the sRGB palette (read raw, thousands of pixels would differ); through
+  the map they read as the palette. The map is refused (side by side only) when it fits less than 70 % of the screen
+  or strays far from any profile; the page says how the colours were read. Each pixel is then the nearest of
+  PICO-8's 32 colours (within 48); 98 % must be near one. Pixels differ when their PICO-8 colours differ.
+- **The screen's edges**: where the screen's edge can't be told from the page around it (a black edge of the screen
+  on a black page), or a window one screen pixel over agrees about as well, the page says "edge ambiguous" and gives
+  the count one screen pixel over beside the count as placed: a whole screen drawn one pixel off can't hide behind a
+  black border. The page asks for some of the page around the game screen in each picture.
 - Side-08's frame chooses the place, so a picture of a quite different screen (another moment, an error) isn't
   aligned: it's shown side by side.
-- A whole screen (2880x1800) at 6x takes several seconds; cropping close to the game screen is quicker.
+- Time: a whole screen (2880x1800) takes about 3 s per moment where the screen is found at 6x, and up to about
+  12 s, at most about 20 s, where it isn't (every scale is tried); cropping close to the game screen is quicker.
 
 ### report-proof.mjs
 
@@ -267,6 +280,12 @@ On `test/carts/inputtest.p8` with a script of three moments, written to `tools/o
 5. At 2.5x: not aligned, said so, side by side, no difference picture. A file that isn't a PNG: unreadable. A
    picture named for no moment: listed.
 6. The person's pictures are still there after the report is written again; `readPng` reads what `png.mjs` writes.
+7. What must not give a wrong count: a dark frame at 1.25x and 1.5x is not aligned; the screen drawn one pixel off,
+   on a black page and on a grey one, is flagged edge ambiguous with the count one pixel over. A Display-P3 picture
+   (`test/carts/memgrowtest.p8`'s squares of all 16 colours, converted, with an `iCCP` chunk "Display P3"), which read
+   raw would differ in thousands of pixels, reads with 0 differences, and with 7 pixels changed, 7; the page names
+   the profile. A file in `embed/` that no moment names, PNG or not, is listed; a folder holding other files and no
+   `report.json` is refused and left as it was.
 
 ## What the listing can't promise
 

@@ -17,6 +17,7 @@ export function readPng(file) {
   let plte = null;
   let trns = null;
   const idat = [];
+  const profile = {}; // what the picture says of its colours: iCCP's name, sRGB, gAMA
   for (;;) {
     if (pos + 12 > buf.length) throw new Error('PNG: truncated');
     const len = buf.readUInt32BE(pos);
@@ -31,6 +32,9 @@ export function readPng(file) {
     else if (type === 'PLTE') plte = data;
     else if (type === 'tRNS') trns = data;
     else if (type === 'IDAT') idat.push(data);
+    else if (type === 'iCCP') profile.icc = data.subarray(0, Math.max(0, data.indexOf(0))).toString('latin1');
+    else if (type === 'sRGB') profile.srgb = true;
+    else if (type === 'gAMA' && len === 4) profile.gamma = data.readUInt32BE(0) / 100000;
     else if (type === 'IEND') break;
   }
   if (!ihdr) throw new Error('PNG: no IHDR');
@@ -108,7 +112,15 @@ export function readPng(file) {
       }
     }
   }
-  return { width, height, rgba };
+  return { width, height, rgba, profile };
+}
+
+// The profile as the page says it: "ICC profile 'Display P3'", "sRGB", or none said.
+export function profileName(p = {}) {
+  if (p.icc !== undefined) return `ICC profile '${p.icc || '(unnamed)'}'`;
+  if (p.srgb) return 'sRGB';
+  if (p.gamma) return `gamma ${p.gamma}`;
+  return 'no colour profile given';
 }
 
 // The 32 colours of the screen palette: side-08's values (source/hostVmShared.h),
@@ -151,140 +163,309 @@ export function snap(rgba, n = rgba.length / 4) {
   return out;
 }
 
-// Sample points of the 128x128 grid for the coarse search: spread, plus the
-// pixels where side-08's frame changes colour (they place the picture best).
-// The pixels on both sides of a change come first: few places match them all,
-// so the search leaves most places after a few points.
-function samplePoints(frame) {
-  const pts = [];
-  const edges = [];
-  for (let i = 0; i < 128 * 128; i++) {
-    const x = i & 127;
-    if (x < 127 && frame[i] !== frame[i + 1]) edges.push(i);
+// --- finding the screen --------------------------------------------------------
+//
+// Where the screen is, and at what scale, is found from shapes, not colours: a
+// pair of neighbouring pixels that side-08 draws in two colours should be two
+// colours in the picture, and a pair it draws in one colour, one colour. That
+// holds whatever colour profile the picture went through. The colours are then
+// read through a colour map fitted on the picture itself (a Display-P3 screenshot
+// holds other values than the sRGB palette), and only then compared.
+
+const SAME = 30 * 30; // two picture pixels this close (squared RGB) are one colour
+
+// side-08's neighbour pairs: [p, q, differ]. All the pairs where its colour
+// changes, and the same-colour pairs next to those (a flat black screen would
+// otherwise match anything black).
+function framePairs(frame) {
+  const diff = [];
+  const near = new Uint8Array(128 * 128);
+  for (let p = 0; p < 128 * 128; p++) {
+    for (const q of [(p & 127) < 127 ? p + 1 : -1, p < 127 * 128 ? p + 128 : -1]) {
+      if (q >= 0 && frame[p] !== frame[q]) {
+        diff.push([p, q, true]);
+        near[p] = near[q] = 1;
+      }
+    }
   }
-  const step = Math.max(1, Math.floor(edges.length / 120));
-  for (let i = 0; i < edges.length; i += step) pts.push(edges[i], edges[i] + 1);
-  for (let y = 4; y < 128; y += 11) for (let x = 4; x < 128; x += 11) pts.push(y * 128 + x);
-  return pts;
+  const same = [];
+  for (let p = 0; p < 128 * 128; p++) {
+    if (!near[p]) continue;
+    for (const q of [(p & 127) < 127 ? p + 1 : -1, p < 127 * 128 ? p + 128 : -1]) {
+      if (q >= 0 && frame[p] === frame[q]) same.push([p, q, false]);
+    }
+  }
+  return { diff, same };
 }
 
-// Finds side-08's 128x128 screen in the person's picture: an integer scale k and
-// an offset, where every k x k block is one colour of the palette. `frame` is
-// side-08's frame as palette indices; it chooses among places that pass.
-// Returns { ok: true, k, x, y, indices, rgba } or { ok: false, why }.
+// Up to n of the list, spread over it.
+const spread = (list, n) => (list.length <= n ? list : Array.from({ length: n }, (_, i) => list[Math.floor((i * list.length) / n)]));
+
 export function align(picture, frame) {
   const { width: W, height: H, rgba } = picture;
   if (W < 128 || H < 128) return { ok: false, why: `the picture is ${W}x${H}, smaller than the 128x128 screen` };
-  const idx = snap(rgba, W * H);
-  const pts = samplePoints(frame);
-  const maxMiss = Math.floor(pts.length * 0.4);
-  const kMax = Math.floor(Math.min(W, H) / 128);
-  if ((W - 128) * (H - 128) > 25e6) {
-    return { ok: false, why: `the picture is ${W}x${H}: crop it closer to the game screen` };
+  if ((W - 128) * (H - 128) > 25e6) return { ok: false, why: `the picture is ${W}x${H}: crop it closer to the game screen` };
+  const { diff, same } = framePairs(frame);
+  if (diff.length < 16) return { ok: false, why: "side-08's frame is nearly one colour: nothing to place the picture by" };
+  const all = diff.concat(same);
+  const pts = [];
+  {
+    const d = spread(diff, 160);
+    const s = spread(same, 80);
+    for (let i = 0; i < Math.max(d.length, s.length); i++) {
+      if (i < d.length) pts.push(d[i]);
+      if (i < s.length) pts.push(s[i]);
+    }
   }
+  // Picture pixel (x, y) as one number of RGB, to compare.
+  const px = (x, y) => (y * W + x) * 4;
+  const close = (a, b) => (rgba[a] - rgba[b]) ** 2 + (rgba[a + 1] - rgba[b + 1]) ** 2 + (rgba[a + 2] - rgba[b + 2]) ** 2 <= SAME;
+  // How many of `pairs` the window at (ox, oy), scale k agrees with.
+  // At the block centres; with `corners`, at each block's first and last
+  // pixel as well (so a window off the grid by part of a block loses).
+  const agree = (k, ox, oy, pairs, stopAfterMiss = Infinity, corners = false) => {
+    const at = corners && k > 1 ? [0, k >> 1, k - 1] : [k >> 1];
+    let ok = 0;
+    let miss = 0;
+    for (const [p, q, differ] of pairs) {
+      for (const h of at) {
+        const a = px(ox + (p & 127) * k + h, oy + (p >> 7) * k + h);
+        const b = px(ox + (q & 127) * k + h, oy + (q >> 7) * k + h);
+        if (close(a, b) !== differ) ok++;
+        // in the search, a place that misses early is left early
+        else if (++miss > stopAfterMiss || (stopAfterMiss !== Infinity && miss > 8 + (ok + miss) * 0.25)) return -1;
+      }
+    }
+    return at.length > 1 ? ok / at.length : ok;
+  };
+  const inside = (k, ox, oy) => ox >= 0 && oy >= 0 && ox + 128 * k <= W && oy + 128 * k <= H;
+
+  const kMax = Math.floor(Math.min(W, H) / 128);
   const tried = [];
   for (let k = kMax; k >= 1; k--) {
-    const half = k >> 1;
-    // Coarse: the places whose sample points match best (a flat frame matches
-    // in many places)...
+    // Coarse: every place, on the sample pairs; keep the best few hundred.
     let cands = [];
-    let limit = maxMiss;
+    let limit = Math.floor(pts.length * 0.3);
     for (let oy = 0; oy + 128 * k <= H; oy++) {
       for (let ox = 0; ox + 128 * k <= W; ox++) {
-        let miss = 0;
-        for (const p of pts) {
-          const v = idx[(oy + (p >> 7) * k + half) * W + ox + (p & 127) * k + half];
-          if (v !== frame[p] && ++miss > limit) break;
-        }
-        if (miss <= limit) {
-          cands.push({ miss, ox, oy });
-          if (cands.length > 4096) {
-            cands.sort((a, b) => a.miss - b.miss);
-            cands = cands.slice(0, 256);
-            limit = cands[cands.length - 1].miss;
-          }
+        const ok = agree(k, ox, oy, pts, limit);
+        if (ok < 0) continue;
+        cands.push({ miss: pts.length - ok, ox, oy });
+        if (cands.length > 4096) {
+          cands.sort((a, b) => a.miss - b.miss);
+          cands = cands.slice(0, 256);
+          limit = cands[cands.length - 1].miss;
         }
       }
     }
     if (!cands.length) continue;
     cands.sort((a, b) => a.miss - b.miss);
-    // ...then, of those, the one whose block centres and block edges (all of
-    // each k x k block, so a place off the grid loses) match the frame most.
     let best = null;
     for (const c of cands.slice(0, 256)) {
-      let score = 0;
-      for (let p = 0; p < 128 * 128; p++) {
-        const bx = c.ox + (p & 127) * k;
-        const by = c.oy + (p >> 7) * k;
-        const want = frame[p];
-        if (idx[(by + half) * W + bx + half] === want) score += 2;
-        if (k > 1 && idx[by * W + bx] === want && idx[(by + k - 1) * W + bx + k - 1] === want) score++;
-      }
+      const score = agree(k, c.ox, c.oy, all, Infinity, true);
       if (!best || score > best.score) best = { ...c, score };
     }
-    // The whole screen at that place: each block one colour, near the palette.
-    const indices = new Uint8Array(128 * 128);
-    let mixed = 0;
-    let far = 0;
-    let same = 0;
-    for (let py = 0; py < 128; py++) {
-      for (let px = 0; px < 128; px++) {
-        const bx = best.ox + px * k;
-        const by = best.oy + py * k;
-        const v = idx[(by + half) * W + bx + half];
+    const r = check(k, best);
+    if (r.ok) return r;
+    tried.push(r.why);
+  }
+  return { ok: false, why: tried[0] ?? `no ${kMax > 1 ? `1x to ${kMax}x` : '1x'} placement of a 128x128 screen has side-08's shapes` };
+
+  function check(k, best) {
+    const n = 128 * 128;
+    const h = k >> 1;
+    const { ox, oy } = best;
+    // Shapes: side-08's changes of colour, and its flat runs beside them, are in the picture.
+    const dOk = agree(k, ox, oy, diff);
+    const sOk = agree(k, ox, oy, same);
+    const shape = (dOk + sOk) / all.length;
+    if (dOk / diff.length < 0.8 || shape < 0.8) {
+      return { ok: false, why: `at ${k}x, the picture has only ${Math.round((100 * dOk) / diff.length)}% of side-08's changes of colour where it has them (not a whole-number scale, smoothed, or another screen)` };
+    }
+    // Each k x k block one colour, where it can show: blocks next to a change.
+    if (k > 1) {
+      let mixed = 0;
+      let edges = 0;
+      for (const [p] of diff) {
+        edges++;
+        const bx = ox + (p & 127) * k;
+        const by = oy + (p >> 7) * k;
+        const c = px(bx + h, by + h);
         let uniform = true;
-        for (let y = 0; y < k && uniform; y++) for (let x = 0; x < k; x++) if (idx[(by + y) * W + bx + x] !== v) { uniform = false; break; }
+        for (let y = 0; y < k && uniform; y++) for (let x = 0; x < k; x++) if (!close(px(bx + x, by + y), c)) { uniform = false; break; }
         if (!uniform) mixed++;
-        if (v === FAR) far++;
-        if (v === frame[py * 128 + px]) same++;
-        indices[py * 128 + px] = v;
+      }
+      if (mixed > 2 + edges * 0.02) {
+        return { ok: false, why: `at ${k}x, ${mixed} of ${edges} blocks next to a change of colour are not one colour (smoothed, or not a whole-number scale)` };
       }
     }
-    const n = 128 * 128;
-    // Blocks next to a change of colour: where a wrong scale shows (a flat
-    // screen has few, and a wrong scale mixes about half of them).
-    let edges = 0;
-    for (let i = 0; i < n; i++) {
-      if (((i & 127) < 127 && indices[i] !== indices[i + 1]) || (i < n - 128 && indices[i] !== indices[i + 128])) edges++;
-    }
-    // One screen pixel is k picture pixels: some run of one colour along a row,
-    // inside the screen, is shorter than 2k. When none is, the picture is at a
-    // larger scale that is not a whole number (or has no one-pixel detail).
-    let fine = 0;
+    // One screen pixel is k picture pixels: some run, inside the window, is
+    // narrower than 2k; else the picture is at a larger scale that isn't whole.
+    let fine = false;
     for (let py = 0; py < 128 * k && !fine; py++) {
-      const row = (best.oy + py) * W + best.ox;
       let start = 0;
       for (let x = 1; x <= 128 * k; x++) {
-        if (x === 128 * k || idx[row + x] !== idx[row + x - 1]) {
-          if (start > 0 && x < 128 * k && x - start < 2 * k) { fine++; break; }
+        if (x === 128 * k || !close(px(ox + x, oy + py), px(ox + x - 1, oy + py))) {
+          if (start > 0 && x < 128 * k && x - start < 2 * k) { fine = true; break; }
           start = x;
         }
       }
     }
-    const why =
-      !fine ? `at ${k}x, no detail one screen pixel wide (a scale that is not a whole number?)`
-      : k > 1 && mixed > Math.min(n * 0.005, 2 + edges * 0.02) ? `at ${k}x, ${mixed} of ${n} blocks are not one colour, of ${edges} next to a change (smoothed, or not a whole-number scale?)`
-      : far > n * 0.02 ? `${far} of ${n} pixels are no PICO-8 colour (a colour profile, or not the game screen?)`
-      : same < n * 0.5 ? `the best place found matches side-08 in only ${same} of ${n} pixels`
-      : null;
-    if (!why) {
-      const out = Buffer.alloc(n * 4);
-      for (let i = 0; i < n; i++) {
-        const c = indices[i] === FAR ? [255, 0, 255] : PALETTE[indices[i]];
-        out[i * 4] = c[0];
-        out[i * 4 + 1] = c[1];
-        out[i * 4 + 2] = c[2];
-        out[i * 4 + 3] = 255;
+    if (!fine) return { ok: false, why: `at ${k}x, no detail one screen pixel wide (a scale that is not a whole number?)` };
+
+    // The colours: a 3x3 map in linear light, fitted on the window, pulled
+    // towards no change where the frame has few colours to fit on.
+    const win = (wx, wy) => {
+      const out = new Float64Array(n * 3);
+      for (let p = 0; p < n; p++) {
+        const a = px(wx + (p & 127) * k + h, wy + (p >> 7) * k + h);
+        out[p * 3] = rgba[a];
+        out[p * 3 + 1] = rgba[a + 1];
+        out[p * 3 + 2] = rgba[a + 2];
       }
-      return { ok: true, k, x: best.ox, y: best.oy, indices, rgba: out };
+      return out;
+    };
+    const colours = win(ox, oy);
+    const fit = fitColours(colours, frame);
+    if (!fit.ok) return { ok: false, why: `colour profile: ${fit.why}; side by side only` };
+    const indices = readColours(colours, fit.m);
+    let far = 0;
+    for (let i = 0; i < n; i++) if (indices[i] === FAR) far++;
+    if (far > n * 0.02) return { ok: false, why: `${far} of ${n} pixels are no PICO-8 colour, even through the colour map (not the game screen?)` };
+
+    // The screen's edges: a window one screen pixel over that agrees as well,
+    // or one whose edge it would give up is a band of one colour running on into
+    // the border (the screen's black against a black page), can't be told from
+    // this one. Its count is given too.
+    const alts = [];
+    for (const [dx, dy, name] of [[-1, 0, 'left'], [1, 0, 'right'], [0, -1, 'up'], [0, 1, 'down']]) {
+      const ax = ox + dx * k;
+      const ay = oy + dy * k;
+      if (!inside(k, ax, ay)) continue;
+      const score = agree(k, ax, ay, all, Infinity, true);
+      // the edge the window would give up, and the strip beyond that edge
+      const lose = [];
+      const beyond = [];
+      const bx = dx < 0 ? 128 : dx > 0 ? -1 : 0;
+      const by = dy < 0 ? 128 : dy > 0 ? -1 : 0;
+      for (let i = 0; i < 128; i++) {
+        const sx = dx < 0 ? 127 : dx > 0 ? 0 : i;
+        const sy = dy < 0 ? 127 : dy > 0 ? 0 : i;
+        lose.push(px(ox + sx * k + h, oy + sy * k + h));
+        const tx = dx ? bx : i;
+        const ty = dy ? by : i;
+        const X = ox + tx * k + h;
+        const Y = oy + ty * k + h;
+        beyond.push(X >= 0 && Y >= 0 && X < W && Y < H ? px(X, Y) : -1);
+      }
+      const band = beyond.every((a) => a >= 0) && lose.every((a) => close(a, lose[0])) && beyond.every((a) => close(a, lose[0]));
+      if (score >= best.score - Math.max(2, all.length * 0.01) || band) {
+        const alt = readColours(win(ax, ay), fit.m);
+        let count = 0;
+        for (let i = 0; i < n; i++) if (alt[i] !== frame[i]) count++;
+        alts.push({ shift: name, x: ax, y: ay, count });
+      }
     }
-    tried.push(why);
+    const out = Buffer.alloc(n * 4);
+    for (let i = 0; i < n; i++) {
+      const c = indices[i] === FAR ? [255, 0, 255] : PALETTE[indices[i]];
+      out[i * 4] = c[0];
+      out[i * 4 + 1] = c[1];
+      out[i * 4 + 2] = c[2];
+      out[i * 4 + 3] = 255;
+    }
+    return { ok: true, k, x: ox, y: oy, indices, rgba: out, shape, colour: fit.note, matrix: fit.m, alts };
   }
-  return {
-    ok: false,
-    why: tried.length ? tried[0] : `no ${kMax > 1 ? `1x to ${kMax}x` : '1x'} placement of a 128x128 screen resembles side-08's frame`,
-  };
 }
+
+// sRGB's curve (Display P3 uses the same one).
+const toLin = (v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const toEnc = (v) => Math.round(255 * Math.min(1, Math.max(0, v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055)));
+const LIN = Array.from({ length: 256 }, (_, v) => toLin(v));
+const PAL_LIN = PALETTE.map((c, i) => (i === 0 ? [0, 0, 0] : c.map(toLin)));
+
+// A 3x3 matrix m, picture (linear) -> palette (linear), by least squares over the
+// distinct (picture colour, side-08 colour) pairs of the window, each counted
+// once, twice refitted without the pairs it misses (real differences), with a
+// pull towards no change. Poor when the pairs it keeps still miss.
+function fitColours(colours, frame) {
+  const pairs = new Map();
+  for (let i = 0; i < frame.length; i++) {
+    const key = `${colours[i * 3]},${colours[i * 3 + 1]},${colours[i * 3 + 2]},${frame[i]}`;
+    pairs.set(key, (pairs.get(key) ?? 0) + 1);
+  }
+  let list = [...pairs].map(([key, count]) => {
+    const [r, g, b, idx] = key.split(',').map(Number);
+    return { e: [LIN[r], LIN[g], LIN[b]], t: PAL_LIN[idx], count };
+  });
+  const total = frame.length;
+  let m = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const err = (p) => {
+    const o = [0, 1, 2].map((r) => m[r][0] * p.e[0] + m[r][1] * p.e[1] + m[r][2] * p.e[2]);
+    return Math.hypot(...o.map((v, i) => toEnc(Math.max(0, v)) - toEnc(p.t[i])));
+  };
+  let use = list;
+  for (let round = 0; round < 3; round++) {
+    const lambda = 0.02;
+    // normal equations per output row: (E'E + lambda I) m_r = E't_r + lambda I_r
+    const A = [[lambda, 0, 0], [0, lambda, 0], [0, 0, lambda]];
+    const B = [[lambda, 0, 0], [0, lambda, 0], [0, 0, lambda]]; // B[r] = rhs for row r
+    for (const p of use) {
+      const w = Math.sqrt(p.count);
+      for (let i = 0; i < 3; i++) {
+        for (let j = 0; j < 3; j++) A[i][j] += w * p.e[i] * p.e[j];
+        for (let r = 0; r < 3; r++) B[r][i] += w * p.e[i] * p.t[r];
+      }
+    }
+    const inv = invert3(A);
+    if (!inv) return { ok: false, why: 'the colour map could not be fitted' };
+    m = B.map((rhs) => [0, 1, 2].map((j) => inv[j][0] * rhs[0] + inv[j][1] * rhs[1] + inv[j][2] * rhs[2]));
+    use = list.filter((p) => err(p) <= 24);
+  }
+  const kept = use.reduce((s, p) => s + p.count, 0);
+  const offDiag = Math.max(...[0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => Math.abs(m[r][c] - (r === c ? 1 : 0)))));
+  if (kept < total * 0.7) {
+    return { ok: false, why: `the picture's colours map onto side-08's for only ${Math.round((100 * kept) / total)}% of the screen` };
+  }
+  if (offDiag > 0.45) return { ok: false, why: 'the picture\'s colours are far from any profile of the palette' };
+  const note =
+    offDiag < 0.02 ? 'read as sRGB'
+    : `read through a fitted colour map (largest change ${offDiag.toFixed(2)}; a Display P3 screenshot gives about 0.2)`;
+  return { ok: true, m, note };
+}
+
+function invert3(a) {
+  const [[a0, a1, a2], [b0, b1, b2], [c0, c1, c2]] = a;
+  const det = a0 * (b1 * c2 - b2 * c1) - a1 * (b0 * c2 - b2 * c0) + a2 * (b0 * c1 - b1 * c0);
+  if (Math.abs(det) < 1e-12) return null;
+  const d = 1 / det;
+  return [
+    [(b1 * c2 - b2 * c1) * d, (a2 * c1 - a1 * c2) * d, (a1 * b2 - a2 * b1) * d],
+    [(b2 * c0 - b0 * c2) * d, (a0 * c2 - a2 * c0) * d, (a2 * b0 - a0 * b2) * d],
+    [(b0 * c1 - b1 * c0) * d, (a1 * c0 - a0 * c1) * d, (a0 * b1 - a1 * b0) * d],
+  ];
+}
+
+// The window's colours through the map, as palette indices (FAR: none near).
+function readColours(colours, m) {
+  const n = colours.length / 3;
+  const rgba = Buffer.alloc(n * 4);
+  const cache = new Map();
+  for (let i = 0; i < n; i++) {
+    const key = colours[i * 3] * 65536 + colours[i * 3 + 1] * 256 + colours[i * 3 + 2];
+    let c = cache.get(key);
+    if (!c) {
+      const e = [LIN[colours[i * 3]], LIN[colours[i * 3 + 1]], LIN[colours[i * 3 + 2]]];
+      c = [0, 1, 2].map((r) => toEnc(Math.max(0, m[r][0] * e[0] + m[r][1] * e[1] + m[r][2] * e[2])));
+      cache.set(key, c);
+    }
+    rgba[i * 4] = c[0];
+    rgba[i * 4 + 1] = c[1];
+    rgba[i * 4 + 2] = c[2];
+  }
+  return snap(rgba, n);
+}
+
 
 // The pixels that differ (by palette colour), and a picture marking them:
 // side-08's frame dimmed to grey, each differing pixel magenta.

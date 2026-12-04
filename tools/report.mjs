@@ -22,7 +22,7 @@ import path from 'node:path';
 import { playFiles, parseSeed, locate, cartsDirs, sha, ROOT, shownPath, seedName } from './lib/stepper.mjs';
 import { parseArgs, cartStem, showFile } from './lib/cli.mjs';
 import { encodePng } from './lib/png.mjs';
-import { readPng, snap, align, difference } from './lib/picture.mjs';
+import { readPng, snap, align, difference, profileName } from './lib/picture.mjs';
 
 // The three carts of phase 5: file name (as in carts:) and script.
 export const CARTS = [
@@ -81,6 +81,12 @@ async function reportOne(cartPath, scriptPath, outDir, opt = {}) {
   const { notes, moments: said } = readNotes(scriptText);
   const title = opt.title ?? cartStem(cartPath);
 
+  // side08/ and diff/ are this tool's, remade each time; only in a folder it
+  // made itself or wrote a report in before (its report.json).
+  if (existsSync(outDir)) {
+    const ours = existsSync(path.join(outDir, 'report.json')) || readdirSync(outDir).every((e) => e === 'embed' || e.startsWith('.'));
+    if (!ours) throw new Error(`${showFile(outDir)} holds other files and no report.json: not a report folder; give another --out`);
+  }
   mkdirSync(outDir, { recursive: true });
   for (const d of ['side08', 'diff']) rmSync(path.join(outDir, d), { recursive: true, force: true });
   mkdirSync(path.join(outDir, 'side08'), { recursive: true });
@@ -114,6 +120,7 @@ async function reportOne(cartPath, scriptPath, outDir, opt = {}) {
       }
       if (pic) {
         m.embedSize = `${pic.width}x${pic.height}`;
+        m.profile = profileName(pic.profile);
         const frameIdx = snap(f.rgba);
         const a = align(pic, frameIdx);
         if (!a.ok) {
@@ -125,6 +132,9 @@ async function reportOne(cartPath, scriptPath, outDir, opt = {}) {
           m.status = 'compared';
           m.found = { scale: a.k, x: a.x, y: a.y };
           m.count = d.count;
+          m.colour = a.colour;
+          // Windows one screen pixel over that can't be told from this one.
+          m.ambiguous = a.alts.map((x) => ({ shift: x.shift, count: x.count }));
           m.read = `diff/${name}-embed.png`;
           m.diff = `diff/${name}.png`;
           m.differ = d.at.slice(0, 2000).map((i) => [i & 127, i >> 7]);
@@ -137,7 +147,7 @@ async function reportOne(cartPath, scriptPath, outDir, opt = {}) {
   }
   // Pictures in embed/ that no moment names: listed, so a misnamed file is seen.
   const stray = existsSync(embedDir)
-    ? readdirSync(embedDir).filter((f) => f.toLowerCase().endsWith('.png') && !said.some((s) => `${s.name}.png` === f))
+    ? readdirSync(embedDir).filter((f) => !f.startsWith('.') && !said.some((s) => `${s.name}.png` === f))
     : [];
 
   const info = {
@@ -169,9 +179,9 @@ function page(r) {
     parts.push(`<p class="warn">side-08 reported: ${r.problems.map((l) => `<code>${esc(l)}</code>`).join('<br>')}</p>`);
   }
   parts.push(`<section><h2>How to take the pictures</h2><ol>
-<li>Open the cart's page on the BBS in your own browser and start it in the embed. Start fresh: reload the page first, so the cart starts from the beginning (and a cart that saves starts without your progress).</li>
+<li>Open the cart's page on the BBS in a private window (or a fresh browser profile) and start it in the embed. A reload doesn't clear what a cart saves in the browser: a private window starts it as new, as side-08 does.</li>
 <li>For each moment below, in order, do what its box says, then take a picture of the game screen. The keys: <b>O</b> is Z, C or N; <b>X</b> is X, V or M; arrows move; Enter (or P) is the pause menu.</li>
-<li>A screenshot is fine (on a Mac, Cmd-Shift-4, then drag around the game screen). Crop close to the game screen if you can; a border around it is fine. It is read when the screen is at a whole-number scale and not smoothed (side-08 finds it; otherwise the two are shown side by side only).</li>
+<li>A screenshot is fine (on a Mac, Cmd-Shift-4, then drag around the game screen). Take the whole game screen and some of the page around it: the border is how its edges are found. It is read when the screen is at a whole-number scale and not smoothed; its colours are read through a map fitted on the picture, so a Display P3 screenshot is fine. Otherwise the two are shown side by side only.</li>
 <li>Save each as PNG at <code>embed/&lt;moment&gt;.png</code> in this report's folder (the names are below), then run the report again: <code>node tools/report.mjs …</code>. Pictures already there are kept.</li>
 </ol>${r.notes.length ? `<p>${r.notes.map(esc).join('<br>')}</p>` : ''}
 <p class="note">Both players seed their random numbers from the clock, and a person can't press on the same frame twice: stars, particles and anything timed will differ even where the players agree. Look at what is drawn, not only the count.</p></section>`);
@@ -187,13 +197,16 @@ function page(r) {
     } else if (m.status === 'unreadable') {
       parts.push(`<figure><div class="hole"><b>Can't read the picture</b><code>embed/${esc(m.name)}.png</code><br>${esc(m.why)}</div><figcaption>the embed</figcaption></figure>`);
     } else {
-      parts.push(`<figure><img class="given" src="${url(m.embed)}" alt="the embed at ${esc(m.name)}"><figcaption>the embed, as taken (${esc(m.embedSize)})</figcaption></figure>`);
+      parts.push(`<figure><img class="given" src="${url(m.embed)}" alt="the embed at ${esc(m.name)}"><figcaption>the embed, as taken (${esc(m.embedSize)}, ${esc(m.profile)})</figcaption></figure>`);
     }
     if (m.status === 'compared') {
-      parts.push(`<figure><img class="x4" src="${url(m.read)}" alt="the embed's screen as read"><figcaption>the embed's screen as read: ${m.found.scale}x at (${m.found.x}, ${m.found.y}) in the picture, 4x</figcaption></figure>`);
+      parts.push(`<figure><img class="x4" src="${url(m.read)}" alt="the embed's screen as read"><figcaption>the embed's screen as read: ${m.found.scale}x at (${m.found.x}, ${m.found.y}) in the picture, colours ${esc(m.colour)}; 4x</figcaption></figure>`);
       parts.push(`<figure><img class="x4" src="${url(m.diff)}" alt="pixels that differ"><figcaption><span class="count ${m.count ? 'some' : 'zero'}">${m.count} of 16384 pixels differ</span><br>magenta: a pixel whose PICO-8 colour differs; grey: side-08's frame where they agree</figcaption></figure>`);
     }
     parts.push('</div>');
+    if (m.status === 'compared' && m.ambiguous.length) {
+      parts.push(`<p class="warn">Edge ambiguous: the screen's edge can't be told from the border here, so the screen may sit one pixel over. The count one screen pixel over: ${m.ambiguous.map((a) => `${esc(a.shift)} ${a.count}`).join(', ')} (as placed: ${m.count}). Take the picture again with more of the page around the game screen.</p>`);
+    }
     if (m.status === 'unaligned') {
       parts.push(`<p class="warn">Not compared pixel by pixel: the 128x128 screen couldn't be found reliably in the picture (${esc(m.why)}). Side by side only.</p>`);
     }
@@ -241,7 +254,7 @@ function summary(r, outDir) {
   process.stdout.write(`${r.title}: ${showFile(path.join(outDir, 'index.html'))}\n`);
   for (const m of r.moments) {
     const what =
-      m.status === 'compared' ? `${m.count} pixels differ (embed read at ${m.found.scale}x, ${m.found.x},${m.found.y})`
+      m.status === 'compared' ? `${m.count} pixels differ (embed read at ${m.found.scale}x, ${m.found.x},${m.found.y}; colours ${m.colour})${m.ambiguous.length ? `; EDGE AMBIGUOUS, one pixel over: ${m.ambiguous.map((a) => `${a.shift} ${a.count}`).join(', ')}` : ''}`
       : m.status === 'missing' ? 'no picture of the embed yet'
       : `${m.status}: ${m.why}`;
     process.stdout.write(`  ${m.name.padEnd(16)} ${what}\n`);
