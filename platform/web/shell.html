@@ -84,6 +84,26 @@
     else document.getElementById('status').textContent = 'cartjs: a relative path on this server only';
   }
   scripts.push(params.get('single') ? 'side08.single.js' : 'side08.js', 'runtime.js', 'worklet.js', 'audio.js');
+  scripts.splice(scripts.indexOf('runtime.js'), 0, 'saves.js'); // the saves (saves.js), before runtime.js
+
+  // ?saves=page: this page keeps the saves (in its localStorage) and gives them
+  // through window.side08Saves; ?savesdelay=500 answers getAll that late (ms).
+  // Without ?saves=page, saves.js keeps them in IndexedDB.
+  if (params.get('saves') === 'page') {
+    var SAVE_PREFIX = 'side08-page-save:';
+    window.side08Saves = {
+      getAll: function () {
+        var all = {};
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (k.indexOf(SAVE_PREFIX) === 0) all[k.slice(SAVE_PREFIX.length)] = localStorage.getItem(k);
+        }
+        var delay = +params.get('savesdelay') || 0;
+        return new Promise(function (r) { setTimeout(function () { r(all); }, delay); });
+      },
+      put: function (key, text) { localStorage.setItem(SAVE_PREFIX + key, text); }
+    };
+  }
   scripts.reduce(function (p, src) { return p.then(function () { return loadScript(src); }); }, Promise.resolve())
     .then(function () { return side08Runtime.ready; })
     .catch(function (e) { document.getElementById('status').textContent = String(e); });
