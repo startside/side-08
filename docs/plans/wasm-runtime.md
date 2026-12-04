@@ -278,8 +278,11 @@ them, and phase 5's tool drives the web player.
   whether we may modify the cart); and whether a licence that forbids commercial use is free enough to be in.
 - **The two PICO-8 widgets, later.** They start side by side. Whether the BBS one stays once the catalogue has grown
   is Startside's to decide then.
-- **The page API's extensions.** The save functions of phase 4 are ours, not Lexaloffle's: their names, and whether
-  anything else is added, or the API stays exactly the official one.
+- **The page API's extensions.** The save functions of phase 4 are ours, not Lexaloffle's. As built (G, December 4,
+  2026): `window.side08Saves = { getAll(), put(key, text), timeout }`, IndexedDB without them, and
+  `side08SavesOverMessages(window)` for a frame whose host keeps the saves; besides them `side08Hooks` and
+  `side08Runtime` (D), `side08Audio.stats()` (F). The names can still change, or the API stay exactly the official
+  one.
 - **What a cart's error shows.** fake-08 leaves the cart for its own start screen, which shows the error with its
   cart list; the shell's reset then restarts the cart. PICO-8 prints the error over the cart and stops there. Phase 2
   keeps fake-08's and looks at that screen with an empty list; `extcmd("shutdown")` ends on it too.
