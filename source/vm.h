@@ -45,6 +45,7 @@ class Vm {
     string _nextCartKey;
     const unsigned char* _nextCartData;
     size_t _nextCartSize;
+    vector<unsigned char> _loadedCartData;
 
     string _cartLoadError;
 
@@ -89,6 +90,7 @@ class Vm {
 
     void QueueCartChange(string newcart);
     void QueueCartChange(const unsigned char* cartData, size_t size);
+    void QueueCartReset();
 
     int GetTargetFps();
 

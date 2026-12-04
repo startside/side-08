@@ -415,6 +415,7 @@ bool Vm::loadCart(Cart* cart) {
 
 bool Vm::LoadBiosCart(){
     CloseCart();
+    _loadedCartData.clear();
     Cart *cart = new Cart(DefaultCartName, "");
 
     bool success = loadCart(cart);
@@ -427,6 +428,7 @@ bool Vm::LoadBiosCart(){
 
 void Vm::LoadSettingsCart(){
     CloseCart();
+    _loadedCartData.clear();
 
     Cart *cart = new Cart(SettingsCartName, "");
 
@@ -448,6 +450,7 @@ bool Vm::LoadCart(std::string filename, bool loadBiosOnFail){
     }
     Logger_Write("Loading cart %s\n", filename.c_str());
     CloseCart();
+    _loadedCartData.clear();
 
     // If the filename is an absolute path, update the cart directory
     if (isAbsolutePath(filename)) {
@@ -496,8 +499,12 @@ bool Vm::LoadCart(const unsigned char* cartData, size_t size, bool loadBiosOnFai
     Logger_Write("Loading cart from memory\n");
     CloseCart();
 
+    //keep a copy of the bytes so the cart can be reset (they may be that copy already)
+    std::vector<unsigned char> cartCopy(cartData, cartData + size);
+    _loadedCartData.swap(cartCopy);
+
     Logger_Write("Calling Cart Constructor\n");
-    Cart *cart = new Cart(cartData, size);
+    Cart *cart = new Cart(_loadedCartData.data(), _loadedCartData.size());
 
     _cartLoadError = cart->LoadError;
 
@@ -787,6 +794,18 @@ void Vm::QueueCartChange(const unsigned char* cartData, size_t size){
     _pauseMenu = false;
     _clearInputOnResume = true;
     _audio->setPaused(false);
+}
+
+void Vm::QueueCartReset(){
+    std::string filename = CurrentCartFilename();
+
+    //a cart loaded from memory has no file name: reload the bytes it came from
+    if (filename.length() == 0 && _loadedCartData.size() > 0) {
+        QueueCartChange(_loadedCartData.data(), _loadedCartData.size());
+    }
+    else {
+        QueueCartChange(filename);
+    }
 }
 
 int Vm::GetTargetFps() {
@@ -1315,7 +1334,7 @@ void Vm::vm_run() {
 void Vm::vm_extcmd(std::string cmd){
     //screenshots, recording, and breadcrumb not supported
     if (cmd == "reset"){
-        QueueCartChange(CurrentCartFilename());
+        QueueCartReset();
     }
     else if (cmd == "pause") {
         togglePauseMenu();

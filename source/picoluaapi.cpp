@@ -1459,7 +1459,7 @@ int ispaused(lua_State *L) {
 }
 
 int resetcart(lua_State *L) {
-    _vmForLuaApi->QueueCartChange(_vmForLuaApi->CurrentCartFilename());
+    _vmForLuaApi->QueueCartReset();
 
     return 0;
 }
