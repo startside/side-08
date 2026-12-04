@@ -941,6 +941,28 @@ void Vm::GameLoop() {
     }
 }
 
+//whether the running cart's globals hold a value under that name, valid after the cart's
+//first step (false before it). Reads the sandbox raw: no code is compiled, nothing is
+//written, no metatable is triggered
+bool Vm::CartDefines(const char* name) {
+    if (!_loadedCart) {
+        return false;
+    }
+
+    lua_getglobal(_luaState, "__cart_sandbox");
+    if (!lua_istable(_luaState, -1)) {
+        lua_pop(_luaState, 1);
+        return false;
+    }
+
+    lua_pushstring(_luaState, name);
+    lua_rawget(_luaState, -2);
+    bool defined = !lua_isnil(_luaState, -1);
+    lua_pop(_luaState, 2);
+
+    return defined;
+}
+
 bool Vm::ExecuteLua(string luaString, string callbackFunction) {
     // Get the sandbox environment
     lua_getglobal(_luaState, "__cart_sandbox");

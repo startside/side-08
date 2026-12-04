@@ -544,6 +544,9 @@ end
 
 function __z8_run_cart(cart_code)
     __z8_abort = nil
+    -- the new cart's globals exist from its first step: until then, no cart's
+    __cart_sandbox = nil
+    rawset(debug.getregistry(), "__PICO8_SANDBOX", nil)
     -- Glue code that manages the game loop after the cart's code runs.
     local glue_code = [[--
         if (_init) _init()

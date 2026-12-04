@@ -110,6 +110,7 @@ class Vm {
     void ClearBiosError();
 
     bool ExecuteLua(string luaString, string callbackFunction);
+    bool CartDefines(const char* name);
 
     PicoRam* getPicoRam();
 
