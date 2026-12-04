@@ -121,7 +121,17 @@ function makeAudio(opts) {
       return gn;
     }
     resume() {
+      audio.resumes = (audio.resumes || 0) + 1;
+      if (audio.refuseResume) {
+        audio.refuseResume = false; // once: the next gesture's is allowed
+        return Promise.reject(new Error('not allowed (test)'));
+      }
       if (this.state !== 'closed') this.state = 'running';
+      return Promise.resolve();
+    }
+    suspend() {
+      audio.suspends = (audio.suspends || 0) + 1;
+      if (this.state !== 'closed') this.state = 'suspended';
       return Promise.resolve();
     }
     close() {
@@ -213,10 +223,12 @@ function makeAudio(opts) {
 
 // opts: audio (makeAudio's options, or null: no AudioContext at all), ratio
 // (audio seconds per page second), pageContext (true: the page sets
-// pico8_audio_context itself), noBlob (no Blob/URL.createObjectURL).
+// pico8_audio_context itself), noBlob (no Blob/URL.createObjectURL), held
+// (Module.side08Start = 'held': ready is not awaited, begin() is the test's).
 async function makePage(opts = {}) {
   const clock = { t: 1000 };
   let rafQueue = [];
+  let rafs = 0; // animation frames requested, by anyone
   const listeners = {};
   const on = (target) => (type, fn) => ((listeners[target + type] ||= []).push(fn));
   const fire = (target, type, e = {}) => {
@@ -241,14 +253,14 @@ async function makePage(opts = {}) {
     setInterval: () => 0,
     navigator: { getGamepads: () => [] },
     performance: { now: () => clock.t },
-    requestAnimationFrame: (fn) => rafQueue.push(fn),
+    requestAnimationFrame: (fn) => (rafs++, rafQueue.push(fn)),
     addEventListener: on('win:'),
     fetch: async () => {
       fetches++;
       throw new Error('no fetch in the proof');
     },
     createSide08,
-    Module: { canvas, side08Cart: MUSICTEST, print: () => {}, printErr: () => {} },
+    Module: { canvas, side08Cart: MUSICTEST, print: () => {}, printErr: () => {}, ...(opts.held ? { side08Start: 'held' } : {}) },
     pico8_state: {},
     ...(audio ? audio.globals : {}),
     ...(opts.globals || {}),
@@ -278,7 +290,7 @@ async function makePage(opts = {}) {
   for (const [i, s] of [runtimeSrc, workletSrc, audioSrc].entries()) vm.runInContext(s, context, { filename: ['runtime.js', 'worklet.js', 'audio.js'][i] });
   // the module's seed, so the runs are the same each time
   context.side08Hooks.beforeFirstStep.push((rt) => rt.module._side08_set_seed(0x10000));
-  await context.side08Runtime.ready;
+  if (!opts.held) await context.side08Runtime.ready;
 
   const ratio = opts.ratio || 1;
   const t0 = clock.t;
@@ -288,6 +300,7 @@ async function makePage(opts = {}) {
     get m() { return context.side08Runtime.module; },
     get stats() { return context.side08Audio.stats(); },
     get fetches() { return fetches; },
+    get rafs() { return rafs; },
     audioTime: () => ((clock.t - t0) / 1000) * ratio,
     // `ms` of page time with no animation frame (a hidden page): the audio plays on
     // The audio thread runs on its own: it renders as its clock passes, in
@@ -982,6 +995,96 @@ scenario('worklet: overflow counted as played; the report\'s time from the block
   for (let i = 0; i < 8; i++) proc.process([], out); // the 8th block reports
   const r = reports[reports.length - 1];
   check(Math.abs(r.time - (0.1 + 256 / 48000)) < 1e-9, `a 256-frame block reports time ${r.time.toFixed(6)} (0.1 + 256/48000)`);
+});
+
+// side08Runtime.suspend() / resume() (the suspend and resume hooks).
+scenario('suspend: the context suspended, the queue flushed, no frames and no samples; resume: the context resumed, a fresh queue, no burst', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(3);
+  const ctx = page.audio.ctx;
+  const n0 = page.note();
+  const a = page.stats.pulled;
+  const sent0 = page.stats.sent;
+  const fills = countFills(page);
+  page.rt.suspend();
+  page.audio.deliverToWorklet();
+  check(ctx.state === 'suspended' && page.audio.suspends === 1, `suspend(): ctx.suspend() called (${page.audio.suspends}), the context ${ctx.state}`);
+  check(page.audio.proc.count === 0 && page.audio.proc.played === sent0, `the worklet's queue flushed (${page.audio.proc.count}), all ${sent0} sent counted played`);
+  const r0 = page.rafs;
+  page.run(5); // the page's animation frames would come; none is asked for
+  check(page.rafs === r0, `suspended 5 s: ${page.rafs - r0} animation frames requested (runtime.js and audio.js)`);
+  check(page.stats.pulled === a && page.stats.sent === sent0 && fills.all === 0 && page.note() === n0, `no samples asked: ${page.stats.pulled - a} pulled, side08_audio_fill called ${fills.all} times, stat(50) stays ${n0}`);
+  await page.gesture();
+  check(ctx.state === 'suspended' && page.audio.contexts.length === 1, `a gesture while suspended: the context stays ${ctx.state}`);
+  const d0 = page.stats;
+  check(d0.dry === 0 && d0.mode === 'time', `dry ${d0.dry}, mode ${d0.mode}`);
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  check(ctx.state === 'running' && page.audio.resumes >= 2, `resume(): ctx.resume(), the context ${ctx.state}`);
+  check(page.rafs > r0, `resume(): animation frames asked for again (${page.rafs - r0})`);
+  page.frame(1000 / 60);
+  page.frame(1000 / 60);
+  const back = page.stats.pulled - a;
+  check(back <= 2205 + 368, `back: ${back} pulled in the first frames (100 ms of queue at most, not the 5 s away)`);
+  const b = page.stats.pulled;
+  page.run(3);
+  const s = page.stats;
+  const q = page.audio.queue.slice(-300).map((n) => (n * 1000) / RATE);
+  check(s.mode === 'output' && s.dry === 0 && Math.min(...q) >= 75, `then mode ${s.mode}, the queue ${Math.min(...q).toFixed(1)} to ${Math.max(...q).toFixed(1)} ms, dry ${s.dry}`);
+  check(Math.abs(s.pulled - b - RATE * 3) <= 368, `${s.pulled - b} pulled over the 3 s after (by the audio's clock)`);
+  check(!page.context.pico8_state.system_messages.some((x) => /could not resume/.test(x)), 'nothing said: the sound resumed');
+});
+
+scenario('resume refused: said in system_messages; the next gesture resumes the sound', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(2);
+  const ctx = page.audio.ctx;
+  page.rt.suspend();
+  page.run(1);
+  page.audio.refuseResume = true;
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  const msgs = page.context.pico8_state.system_messages;
+  check(ctx.state === 'suspended' && msgs.some((x) => /could not resume.*next gesture/.test(x)), `resume() refused: the context ${ctx.state}; said: "${msgs.find((x) => /could not resume/.test(x))}"`);
+  page.run(1);
+  check(page.stats.mode === 'time' && page.stats.dry === 0, `the cart runs, the sound by time (mode ${page.stats.mode})`);
+  await page.gesture();
+  page.run(2);
+  check(ctx.state === 'running' && page.stats.mode === 'output' && page.stats.dry === 0, `the next gesture: the context ${ctx.state}, mode ${page.stats.mode}, dry ${page.stats.dry}`);
+});
+
+scenario('held (Module.side08Start = \'held\'): no context, no animation frame until begin(); a gesture while held makes the context at begin()', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 }, held: true });
+  for (let i = 0; i < 5; i++) await tick();
+  check(page.rafs === 0 && page.audio.contexts.length === 0, `held: ${page.rafs} animation frames requested, ${page.audio.contexts.length} contexts`);
+  await page.gesture(); // the cover's play button, before its handler calls begin()
+  page.advance(1000);
+  check(page.rafs === 0 && page.audio.contexts.length === 0 && page.context.side08Audio.context === null, `a gesture while held: ${page.audio.contexts.length} contexts made, ${page.rafs} frames requested`);
+  await page.rt.begin(MUSICTEST);
+  for (let i = 0; i < 5; i++) await tick();
+  check(page.audio.contexts.length === 1 && page.audio.ctx.state === 'running', `begin(): the context made for the gesture held back (${page.audio.contexts.length}), ${page.audio.ctx && page.audio.ctx.state}`);
+  check(page.rafs > 0, `begin(): animation frames (${page.rafs})`);
+  page.run(3);
+  const s = page.stats;
+  check(s.mode === 'output' && s.dry === 0 && s.pulled > RATE * 2, `then mode ${s.mode}, ${s.pulled} pulled, dry ${s.dry}`);
+});
+
+scenario('held, suspended before begin(): no frame and no samples until resume()', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 }, held: true });
+  page.rt.suspend();
+  await page.gesture();
+  await page.rt.begin(MUSICTEST);
+  for (let i = 0; i < 5; i++) await tick();
+  page.run(2);
+  check(page.rafs === 0 && page.audio.contexts.length === 0 && page.stats.pulled === 0, `begun suspended: ${page.rafs} frames requested, ${page.audio.contexts.length} contexts, ${page.stats.pulled} pulled`);
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  check(page.audio.contexts.length === 1 && page.audio.ctx.state === 'running', `resume(): the context made for the gesture held back, ${page.audio.ctx && page.audio.ctx.state}`);
+  page.run(3);
+  const s = page.stats;
+  check(page.rafs > 0 && s.mode === 'output' && s.dry === 0 && s.pulled > RATE * 2, `then frames (${page.rafs}), mode ${s.mode}, ${s.pulled} pulled, dry ${s.dry}`);
 });
 
 // --- run ---------------------------------------------------------------------------
