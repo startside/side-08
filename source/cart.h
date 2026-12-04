@@ -38,6 +38,7 @@ class Cart {
     bool loadCartFromPng(std::string filename);
     bool loadCartFromPng(const unsigned char* cartData, size_t size);
     bool loadCartFromPng(std::vector<unsigned char> image);
+    bool loadCartFromRom(const unsigned char* rom);
 
     bool loadCartFromString(std::string cartStr);
 	

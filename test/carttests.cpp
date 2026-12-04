@@ -1,6 +1,10 @@
+#include <algorithm>
+#include <cstring>
+
 #include "doctest.h"
 #include "../source/cart.h"
 #include "../source/filehelpers.h"
+#include "testHelpers.h"
 
 TEST_CASE("Loads bios cart") {
     Cart* cart = new Cart("__FAKE08-DEFAULT.p8", "");
@@ -270,4 +274,116 @@ TEST_CASE("Load text cart from memory") {
     }
 
     delete cart;
+}
+TEST_CASE("Load raw rom cart from memory") {
+    const char* pngCarts[] = { "carts/cartparsetest.p8.png", "carts/test_legacypng_cart.p8.png" };
+
+    for (const char* pngCart : pngCarts) {
+        CAPTURE(pngCart);
+        auto rom = romFromPng(pngCart);
+        REQUIRE(rom.size() == 32768);
+
+        Cart* fromPng = new Cart(pngCart, "");
+        Cart* fromRom = new Cart(rom.data(), rom.size());
+
+        CHECK(fromRom->LoadError == "");
+        CHECK(fromRom->LuaString.length() > 0);
+        CHECK(fromRom->LuaString == fromPng->LuaString);
+        CHECK(memcmp(fromRom->CartRom.data, fromPng->CartRom.data, sizeof(fromRom->CartRom.data)) == 0);
+
+        delete fromRom;
+        delete fromPng;
+    }
+
+    SUBCASE("legacy :c: compressed code") {
+        std::vector<unsigned char> rom(0x8000, 0);
+        rom[0] = 0x12;
+        //"a=1\n" as :c: data: lut entries for a, =, 1, a raw byte (0x00) for \n
+        const unsigned char code[] = { ':', 'c', ':', 0, 0, 4, 0, 0, 13, 51, 4, 0, '\n' };
+        memcpy(rom.data() + 0x4300, code, sizeof(code));
+
+        Cart* cart = new Cart(rom.data(), rom.size());
+
+        CHECK(cart->LoadError == "");
+        CHECK(cart->LuaString == "a=1\n");
+        CHECK(cart->CartRom.SpriteSheetData[0] == 0x12);
+
+        delete cart;
+    }
+    SUBCASE("pxa compressed code") {
+        //literals only: each char is its move to front index, coded on 4 to 8 bits
+        std::string lua = "a=1\n";
+        std::vector<unsigned char> stream(8, 0);
+        size_t pos = 8 * 8;
+        auto put = [&](uint32_t value, int count) {
+            for (int i = 0; i < count; ++i, ++pos) {
+                if (pos / 8 >= stream.size()) stream.push_back(0);
+                stream[pos / 8] |= ((value >> i) & 1) << (pos % 8);
+            }
+        };
+        std::vector<unsigned char> mtf;
+        for (int i = 0; i < 256; ++i) mtf.push_back(i);
+        for (unsigned char ch : lua) {
+            int n = std::find(mtf.begin(), mtf.end(), ch) - mtf.begin();
+            mtf.erase(mtf.begin() + n);
+            mtf.insert(mtf.begin(), ch);
+            int nbits = 4;
+            while (n >= (1 << (nbits + 1)) - 16) ++nbits;
+            put(1, 1);
+            put((1 << (nbits - 4)) - 1, nbits - 4);
+            put(0, 1);
+            put(n - ((1 << nbits) - 16), nbits);
+        }
+        stream[0] = 0; stream[1] = 'p'; stream[2] = 'x'; stream[3] = 'a';
+        stream[5] = lua.length();
+        stream[7] = stream.size();
+
+        std::vector<unsigned char> rom(0x8000, 0);
+        memcpy(rom.data() + 0x4300, stream.data(), stream.size());
+
+        Cart* cart = new Cart(rom.data(), rom.size());
+
+        CHECK(cart->LoadError == "");
+        CHECK(cart->LuaString == lua);
+
+        delete cart;
+    }
+    SUBCASE("rom starting with the bytes of a text or png cart") {
+        const char* starts[] = { "pico", "\x89PNG" };
+
+        for (const char* start : starts) {
+            CAPTURE(start);
+            std::vector<unsigned char> rom(0x8000, 0);
+            memcpy(rom.data(), start, 4);
+            const char lua[] = "a=1\n";
+            memcpy(rom.data() + 0x4300, lua, sizeof(lua));
+
+            Cart* cart = new Cart(rom.data(), rom.size());
+
+            CHECK(cart->LoadError == "");
+            CHECK(cart->LuaString == "a=1\n");
+            CHECK(cart->CartRom.SpriteSheetData[0] == (unsigned char)start[0]);
+
+            delete cart;
+        }
+    }
+    SUBCASE("plain code filling the whole code section") {
+        std::vector<unsigned char> rom(0x8000, 0);
+        std::fill(rom.begin() + 0x4300, rom.end(), 'a');
+
+        Cart* cart = new Cart(rom.data(), rom.size());
+
+        CHECK(cart->LoadError == "");
+        CHECK(cart->LuaString == std::string(0x3d00, 'a'));
+
+        delete cart;
+    }
+    SUBCASE("other sizes are still an unknown format") {
+        auto rom = romFromPng("carts/cartparsetest.p8.png");
+        Cart* cart = new Cart(rom.data(), rom.size() - 1);
+
+        CHECK(cart->LoadError == "unknown cart file format");
+
+        delete cart;
+    }
 }

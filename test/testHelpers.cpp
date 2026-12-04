@@ -2,6 +2,7 @@
 #include "doctest.h"
 
 #include "testHelpers.h"
+#include "lodepng.h"
 
 
 bool colorsEqual(Color* lhs, Color* rhs) {
@@ -30,4 +31,21 @@ void checkPoints(Graphics* graphics, std::vector<coloredPoint> expectedPoints) {
     }
 
     CHECK(isCorrect);
+}
+
+std::vector<unsigned char> romFromPng(std::string filename) {
+    std::vector<unsigned char> image;
+    unsigned width, height;
+    lodepng::decode(image, width, height, filename);
+
+    std::vector<unsigned char> rom(0x8000, 0);
+    for (size_t i = 0; i < rom.size() && i * 4 + 3 < image.size(); i++) {
+        uint8_t r = image[i * 4] & 3;
+        uint8_t g = image[i * 4 + 1] & 3;
+        uint8_t b = image[i * 4 + 2] & 3;
+        uint8_t a = image[i * 4 + 3] & 3;
+        rom[i] = (a << 6) + (r << 4) + (g << 2) + b;
+    }
+
+    return rom;
 }

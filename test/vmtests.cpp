@@ -7,6 +7,7 @@
 #include "../source/hostVmShared.h"
 #include "../source/host.h"
 #include "stubhost.h"
+#include "testHelpers.h"
 
 #include "../source/fontdata.h"
 
@@ -388,6 +389,17 @@ TEST_CASE("Vm memory functions") {
             CHECK(memory->songs[0].getSfx3() == 68);
             CHECK(memory->songs[0].getMode() == 0);
         }
+    }
+    SUBCASE("Loading raw rom cart from memory copies cart rom to memory") {
+        auto rom = romFromPng("carts/cartparsetest.p8.png");
+
+        CHECK(vm->LoadCart(rom.data(), rom.size()));
+        CHECK(memory->spriteSheetData[0] == 255);
+        CHECK(memory->spriteSheetData[1] == 1);
+        CHECK(memory->spriteFlags[1] == 1);
+        CHECK(memory->mapData[0] == 1);
+        CHECK(memory->sfx[0].speed == 29);
+        CHECK(memory->songs[0].getSfx1() == 66);
     }
     SUBCASE("reload writes cart rom over changes") {
         vm->LoadCart("cartparsetest.p8.png");

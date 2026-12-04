@@ -85,6 +85,8 @@ static std::string pxa_decompress(uint8_t const *input)
 {
     size_t length = input[4] * 256 + input[5];
     size_t compressed = input[6] * 256 + input[7];
+    //the code section of the rom is 0x3d00 bytes
+    compressed = std::min(compressed, size_t(0x8000 - 0x4300));
 
     size_t pos = size_t(8) * 8; // stream position in bits
     auto get_bits = [&](size_t count) -> uint32_t
@@ -155,6 +157,7 @@ bool Cart::loadCartFromPng(std::vector<unsigned char> image) {
     //0x8000 is actual used data size
     size_t imageBytes = image.size();
 
+    std::vector<uint8_t> rom(0x8000, 0);
     uint8_t version = 0;
 
     for(size_t i = 0; i < imageBytes; i += 4) {
@@ -175,37 +178,25 @@ bool Cart::loadCartFromPng(std::vector<unsigned char> image) {
 
         uint8_t extractedByte = (a << 6) + (r << 4) + (g << 2) + b;
 
-        //TODO: write this all to one array, then memcpy to picoram?
-        //store extracted byte in correct place
         size_t picoDataIdx = i / 4;
-        if (picoDataIdx < 0x2000) {
-            CartRom.SpriteSheetData[picoDataIdx] = extractedByte;
-        }
-        else if (picoDataIdx < 0x3000) {
-            CartRom.MapData[picoDataIdx - 0x2000] = extractedByte;
-        }
-        else if (picoDataIdx < 0x3100) {
-            CartRom.SpriteFlagsData[picoDataIdx - 0x3000] = extractedByte;
-        }
-        else if (picoDataIdx < 0x3200) {
-            size_t offset = picoDataIdx - 0x3100;
-            size_t songIdx = offset / sizeof(song);
-            size_t channelIdx = offset % sizeof(song);
-            CartRom.SongData[songIdx].data[channelIdx] = extractedByte;
-        }
-        else if (picoDataIdx < 0x4300) {
-            size_t offset = picoDataIdx - 0x3200;
-            size_t sfxIdx = offset / sizeof(sfx);
-            size_t byteIdx = offset % sizeof(sfx);
-            CartRom.SfxData[sfxIdx].data[byteIdx] = extractedByte;
-        }
-        else if (picoDataIdx < 0x8000) {
-            CartLuaData[picoDataIdx - 0x4300] = extractedByte;
+        if (picoDataIdx < 0x8000) {
+            rom[picoDataIdx] = extractedByte;
         }
         else if (picoDataIdx == 0x8000) {
             version = extractedByte;
         }
     }
+
+    Logger_Write("Version: %d", version);
+
+    return loadCartFromRom(rom.data());
+}
+
+//raw 32k pico 8 rom: gfx, map, flags, music, sfx (0x0000-0x42ff) then code (0x4300-0x7fff)
+bool Cart::loadCartFromRom(const unsigned char* rom) {
+    memcpy(CartRom.data, rom, sizeof(CartRom.data));
+    memset(CartLuaData, 0, sizeof(CartLuaData));
+    memcpy(CartLuaData, rom + 0x4300, 0x8000 - 0x4300);
 
     uint8_t compression = 0;
 
@@ -217,7 +208,7 @@ bool Cart::loadCartFromPng(std::vector<unsigned char> image) {
         compression = 1;
     }
 
-    Logger_Write("Version: %d Compression %d", version, compression);
+    Logger_Write("Compression %d", compression);
 
     if (compression == 0) {
         auto codeBlockLength = 0x8000 - 0x4300;
@@ -239,7 +230,13 @@ bool Cart::loadCartFromPng(std::vector<unsigned char> image) {
 
         LuaString.resize(0);
 
-        for (size_t i = 8; i < sizeof(CartLuaData) && LuaString.length() < length; ++i){
+        size_t codeBlockLength = 0x8000 - 0x4300;
+
+        for (size_t i = 8; i < codeBlockLength && LuaString.length() < length; ++i){
+            //0x00 and 0x3c-0xff read the next byte too
+            if ((CartLuaData[i] == 0x00 || CartLuaData[i] >= 0x3c) && i + 1 >= codeBlockLength) {
+                break;
+            }
             //0x00: Copy the next byte directly to the output stream. 
             if(CartLuaData[i] == 0x00){
                 LuaString += CartLuaData[++i];
@@ -401,23 +398,31 @@ Cart::Cart (const unsigned char* cartData, size_t size){
         return;
     }
 
-    //TODO: check if it is a text cart, decode string, then parse
-    if ((char)cartData[0] == '\x89' && 
+    bool isPng = (char)cartData[0] == '\x89' && 
         (char)cartData[1] == 'P' && 
         (char)cartData[2] == 'N' && 
-        (char)cartData[3] == 'G') {
-        bool success = loadCartFromPng(cartData, size);
+        (char)cartData[3] == 'G';
+    bool isText = (char)cartData[0] == 'p' &&
+         (char)cartData[1] == 'i' && 
+         (char)cartData[2] == 'c' && 
+         (char)cartData[3] == 'o';
 
-        if (!success){
-            return;
-        }
+    //a raw 32k rom may start with any bytes: it is a png only if it decodes,
+    //and text only with the p8 header line
+    bool maybeRom = size == 0x8000;
+    if (maybeRom) {
+        isText = memcmp(cartData, "pico-8 cartridge", 16) == 0;
+    }
+
+    //TODO: check if it is a text cart, decode string, then parse
+    if (isPng && loadCartFromPng(cartData, size)) {
         LoadError = "";
         Logger_Write("got valid png cart\n");
     }
-    else if((char)cartData[0] == 'p' &&
-         (char)cartData[1] == 'i' && 
-         (char)cartData[2] == 'c' && 
-         (char)cartData[3] == 'o') {
+    else if (isPng && !maybeRom) {
+        return;
+    }
+    else if(isText) {
         std::string strContents(reinterpret_cast<const char*>(cartData), size);
 
         bool success = loadCartFromString(strContents);
@@ -427,6 +432,15 @@ Cart::Cart (const unsigned char* cartData, size_t size){
         }
         LoadError = "";
         Logger_Write("got valid p8 cart\n");
+    }
+    else if (maybeRom) {
+        bool success = loadCartFromRom(cartData);
+
+        if (!success){
+            return;
+        }
+        LoadError = "";
+        Logger_Write("got valid rom cart\n");
     }
     else {
         LoadError = "unknown cart file format";
