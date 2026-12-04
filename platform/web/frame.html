@@ -67,8 +67,16 @@
       return btoa(s);
     });
   }
-  // Inline script text: "</script" would end the element early.
-  function inline(js) { return '<script>' + js.replace(/<\/script/gi, '<\\/script') + '<\/script>'; }
+  // Inline script text: a closing script tag would end the element early, and
+  // a comment opener (less-than, bang, two dashes) can send the parser into its
+  // escaped states and swallow the rest. Both get a backslash: inside a JS
+  // string or regex the text is unchanged, and the builds have neither
+  // outside them. Written without the comment opener itself: this script is
+  // inline too.
+  var COMMENT_OPEN = new RegExp('<!' + '-' + '-', 'g');
+  function inline(js) {
+    return '<script>' + js.replace(/<\/script/gi, '<\\/script').replace(COMMENT_OPEN, '<\\!' + '-' + '-') + '<\/script>';
+  }
 
   // What runs inside the frame, after the runtime: the frame's half of the
   // postMessage bridge.
@@ -92,8 +100,13 @@
     }, 250);
   }
 
-  var cartjs = params.get('cartjs');
-  var cart = params.get('cart');
+  // Files from this server only (relative paths).
+  function sameOriginPath(p) {
+    if (!p || /^[a-z][a-z0-9+.-]*:|^[\/\\]{2}/i.test(p)) return null;
+    try { return new URL(p, location.href).origin === location.origin ? p : null; } catch (e) { return null; }
+  }
+  var cartjs = sameOriginPath(params.get('cartjs'));
+  var cart = sameOriginPath(params.get('cart'));
   Promise.all([
     text('side08.single.js'),
     text('runtime.js'),
