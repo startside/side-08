@@ -1,0 +1,8 @@
+# Terra: O starts the main game (X enters its separate character editor cart, a multicart load side-08 can't follow).
+wait 180
+moment title
+press O 2
+wait 120
+press O 2
+wait 296
+moment after_start

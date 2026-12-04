@@ -1,0 +1,28 @@
+# Dank Tomb: start, then walk: up, left, up, right, up. Reproduces a cart error at step 533 (line 285, field 'qj' nil)
+# on side-08 as of December 4, 2026; the cart lives outside the repo (carts:dank_tomb.p8.png).
+wait 180
+press X 2
+wait 120
+hold U
+wait 600
+moment up_long
+release
+hold L
+wait 120
+release
+hold U
+wait 300
+release
+moment left_up
+hold R
+wait 240
+release
+hold U
+wait 300
+release
+moment right_up
+press O 2
+wait 60
+press X 2
+wait 120
+moment end
