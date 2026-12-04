@@ -90,6 +90,8 @@ platform/web/
   webhost.cpp     our Host: no window, no files of its own, saves handed to the page
   runtime.js      the official page API on top of api.cpp: the loop, the canvas, the keys, the sound
   shell.html      Lexaloffle's CC0 shell, as exported, loading side08.js
+  frame.html      the same player hosted as Startside hosts a framed widget (see "Ready for Startside")
+catalogue/        the carts we may share, each with its licence and credit (see "The catalogue")
 tools/
   compare.mjs     plays one cart in the official export and in side-08 with the same inputs, compares frames
 ```
@@ -105,7 +107,9 @@ Each one ends on something that can be shown.
    reset: the frame count is back at 0 when `Step()` returns); either way before the cart's code runs. **Proof:** a
    Node script loads `side08.wasm`, loads a test cart from `test/carts/` that calls `rnd()` in `_init`, sets the seed,
    steps 60 times, and the frame's hash equals the native build's for the same cart, seed and steps; the same again
-   after a reset. This is the phase that can fail: it shows whether the core and z8lua compile for the browser at all.
+   after a reset. The build comes in two forms, `side08.js` with `side08.wasm`, and `side08.js` alone with the wasm
+   inside, for a frame that can't fetch (see "Ready for Startside"). This is the phase that can fail: it shows whether
+   the core and z8lua compile for the browser at all.
 2. **A cart on a page.** `runtime.js`: the loop, the frame on `Module.canvas`, `pico8_buttons[0]` (player 0), the
    keyboard with the official keys, `_cartdat` or a `.p8.png` as the cart, its bytes kept for reset.
    - **The loop** is sixty steps a second by the clock, for every cart: a display at another rate still gets sixty,
@@ -159,10 +163,72 @@ Each one ends on something that can be shown.
    for a cart the core plays right. Frames are paired as drawn: a 30 fps cart draws on every other step of side-08.
    Whether the official player can be held this way is the first thing this phase checks. Differences are fixed in
    the core, each with a test in `test/`. **Proof:** the official export compared with itself over two runs gives no
-   difference; then a report per cart, for Woodworm, the fork's test carts and a short list of carts chosen for
-   their licence.
-6. **A Startside widget.** A widget file that loads `side08.js` and a cart, framed, its saves through the page. Planned
-   in Startside's repository, once phase 4 holds.
+   difference; then a report per cart, for Woodworm, the fork's test carts and the catalogue's carts.
+6. **A Startside widget.** A second widget file beside Startside's PICO-8 widget, started as a copy of it
+   (`public/xwa/pico8.swa.html` duplicated as `side08.swa.html`; the user, December 4, 2026: "I would duplicate
+   public/xwa/pico8.swa.html into side08 for our own runtime"): Lexaloffle's player gives way to `side08.js`, the
+   picks to the catalogue's carts, and it runs framed, its saves through the page. Planned in Startside's repository,
+   once phase 4 holds in `frame.html`.
+
+## Ready for Startside
+
+The runtime's first home is a Startside widget, so it is built to Startside's rules from phase 2 on, and phase 6 is
+left with little to find.
+
+Two PICO-8 widgets, side by side. Which uses what:
+
+| | The first (today's) | The second (ours) |
+| --- | --- | --- |
+| Widget file | `public/xwa/pico8.swa.html` | `public/xwa/side08.swa.html`, its copy |
+| Player | Lexaloffle's own BBS player, loaded from lexaloffle.com in a frame of theirs | side-08, our runtime: `side08.js`, served by Startside |
+| Carts | Any cart of the BBS, by its id, fetched by Lexaloffle's player | The catalogue's carts only, served by Startside |
+| Lexaloffle's site | Reached by the person's browser, for the player, the cart and the pictures | Never reached |
+| Runs | Inline, an exception (SEC-15's list) | Framed, as widget files do |
+| Saves | Kept by Lexaloffle's player, under their site | The widget's storage, through the page |
+| Pause, the keyboard, the sound | Theirs, out of the widget's reach | Ours: the page API of this plan |
+
+Each widget's name and description say which player it uses, so nobody takes one for the other; the words are
+chosen in phase 6.
+
+- **A widget file, framed.** An SWA (`*.swa.html`), not a native widget. Startside's PICO-8 widget is one already
+  (WIDGET-142, on its branch `camille-405-pico8`): the first screen, the picks, full screen, Stop, Reset and Eject
+  are there, and ours starts as its copy. That one frames Lexaloffle's BBS player and runs inline for it, an
+  exception to Startside's rule; ours holds no other site's frame and runs framed, as widget files do.
+- **Beside, to start** (the user, December 4, 2026: "we can start hybrid/beside"). The new widget file plays the
+  catalogue's carts on side-08; the first keeps playing BBS carts in Lexaloffle's player. side-08 never takes a cart
+  from the BBS: Lexaloffle's terms keep their site for people and their own software, and a cart stays its author's.
+- **A frame like Startside's, in this repository.** `platform/web/frame.html` hosts the runtime as Startside hosts a
+  framed widget (read in Startside's source, December 4, 2026): a `srcdoc` frame sandboxed with `allow-scripts
+  allow-forms`, so an opaque origin; requests to `https:` addresses only; no storage of its own. Phases 2, 3 and 4
+  prove their work in it as well as in `shell.html`.
+- **Saves through the widget's storage.** Phase 4's two functions are what the widget file gives the runtime: every
+  save read from the widget's storage before the first step, each write handed back to it.
+- **The build, delivered as the consoles' are.** Startside keeps the built files in `public/vendor/side08/`, with the
+  commit they were built from and the script that builds them, as `public/vendor/ioq3/` for Quake III.
+
+What `frame.html` is expected to show first, none of it tried yet:
+
+- **The `.wasm`'s fetch.** From an opaque origin it needs the server's leave (CORS) and an `https:` address, which a
+  development server doesn't have. The build may have to carry the wasm inside `side08.js`: one file, not two. Phase 1
+  builds both forms.
+- **The worklet's module**, loaded from an opaque origin too.
+- **No IndexedDB**: in a frame, saves go by the page's functions only.
+- **The gamepad and full screen**, which a frame has only when its page grants them.
+
+## The catalogue
+
+Our own catalogue of carts that are free to share (the user, December 4, 2026: "we will build our own catalogue of
+free to share widgets", said of the carts). `catalogue/` holds each cart's `.p8.png`, and `catalogue/README.md` its
+name, author, licence, the page it comes from and its credit line.
+
+A cart is in when:
+
+- **Its licence lets us share it**, read on the cart's page by a person, who also downloads the file: no script of
+  ours reaches Lexaloffle's site.
+- **Its report in phase 5 is clean**: it plays on side-08 as in the official player. The official side of that
+  comparison is an export of the cart, made by a person with PICO-8.
+
+The first is Woodworm (spratt), once its licence is confirmed.
 
 ## What could stop it
 
@@ -179,8 +245,10 @@ Each one ends on something that can be shown.
 
 ## Open choices
 
-- **Carts and their licences.** Which carts we ship, and Woodworm's exact Creative Commons licence (it decides
-  the credit line and whether we may modify the cart).
+- **The catalogue's carts.** Which ones; Woodworm's exact Creative Commons licence (it decides the credit line and
+  whether we may modify the cart); and whether a licence that forbids commercial use is free enough to be in.
+- **The two PICO-8 widgets, later.** They start side by side. Whether the BBS one stays once the catalogue has grown
+  is Startside's to decide then.
 - **The page API's extensions.** The save functions of phase 4 are ours, not Lexaloffle's: their names, and whether
   anything else is added, or the API stays exactly the official one.
 - **What a cart's error shows.** fake-08 leaves the cart for its own start screen, which shows the error with its

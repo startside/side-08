@@ -44,10 +44,16 @@ Three rules decide the order:
 `runtime.js` is D's. It calls sound and saves through two lines D leaves in the loop (after each step, when the page
 is hidden), so F and G add their own files and don't edit D's.
 
+**Every browser proof runs twice**: in `shell.html`, and in `platform/web/frame.html`, which hosts the runtime as
+Startside hosts a framed widget (the plan's "Ready for Startside"). D writes `frame.html` with its own proof; F and
+G prove theirs in it too. A1 builds both forms, two files and `side08.js` alone with the wasm inside, so D can use
+whichever the frame lets load.
+
 After H, each difference in its report is one agent's work: a fix in the core with its test in `test/`. Differences
 in separate parts of the core (drawing, sound, Lua) run side by side; two in the same file run one after the other.
 
-Phase 6, the Startside widget, is planned and built in Startside's repository once G's work is on `main`.
+Phase 6, the Startside widget, is planned and built in Startside's repository once G's work is on `main` and proved
+in `frame.html`: a copy of `pico8.swa.html` on our runtime, beside the first.
 
 ## What every brief carries
 
@@ -92,6 +98,8 @@ F and G land one after the other, F first; G's proof runs again on top of F.
 
 - **An official export.** The plan's reference was read from one (PICO-8 0.2.6b); none is on this Mac now. C and H
   need it. Everything else goes ahead without.
+- **The catalogue's carts.** A person reads each cart's licence on its page and downloads the file (no script of
+  ours reaches Lexaloffle's site), and makes its official export with PICO-8 for H.
 - **What only a person can check**: playing Woodworm (D), the music in time by ear (F). The work lands on what the
   proofs show, and these are listed as not checked until the user has tried.
 - **Anything sent to fake-08.** Each proposal needs the user's yes.
