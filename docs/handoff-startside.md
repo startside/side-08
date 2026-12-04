@@ -112,8 +112,14 @@ Your seven points, answered as `docs/plans/widget-feedback.md` plans them. **Lan
   anything is loaded, and `audio.js` makes and resumes its sound there, inside your ▶ click. Nothing plays until the
   cart runs. If the player then fails to start, that sound is closed. A script of yours can use the same hook
   (`side08Hooks.begin`).
-- **Browser checks:** held until ▶, no animation frames behind a cover, resume with sound, eject during a pending
-  start, Tab leaving Woodworm. Chrome first, then Firefox and Safari.
+- **Browser checks: Chrome done (December 4, 2026), Firefox and Safari not yet.** In Chrome, with the built
+  page on localhost, a held page asked no animation frame, fetched no wasm and made no sound for 2 s. A real ▶ click:
+  the sound context was running when `begin()` returned, before the module existed, and the cart ran at 60 steps a
+  second. `suspend()`: no frame, no step, sound suspended for 2 s; `resume()`: 60 steps a second and the sound running
+  again. Ejected while starting (`begin()`, then `suspend()` at once): the module was made but nothing stepped or drew,
+  until `resume()`. Tab from the focused game moved focus to the next control, not prevented, and Woodworm kept
+  running. Nothing said in `system_messages` in any of them. `frame.html?held=1` (the sandboxed frame) began on ▶
+  as well; its sound state can't be read from outside the frame, so the sound checks used a same-origin page.
 - **Dank Tomb: fixed.** It errored a few seconds into the tomb (`field 'qj' (a nil value)`): side-08's Lua answered
   a missing field of any table with the cart's global of that name. Now only `_ENV` falls back to the PICO-8 API, as
   in PICO-8 (z8lua 5d5fe8cb, with a test). A kept listing replays the walk.
