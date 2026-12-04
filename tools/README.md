@@ -47,7 +47,8 @@ the seed set before the cart loads.
 ### The script
 
 One command a line; `#` starts a comment. Time moves only with `wait`, `at` and `press`; everything else happens
-between two steps.
+between two steps. Each command takes exactly its arguments (more are refused); a script may start with a BOM and
+have CRLF line ends.
 
 | Command | Meaning |
 | --- | --- |
@@ -55,16 +56,16 @@ between two steps.
 | `at <n>` | steps until n steps have been made since the start (an error if already past) |
 | `hold <buttons>` | from now on, hold these buttons (and only these); `hold -` holds none |
 | `release [buttons]` | stop holding these (all when none given) |
-| `press <buttons> [n]` | hold them for n steps (default 1), then let them go |
-| `key <c>` | a key typed (`side08_set_key`): one character, or `enter`, `space`, `backspace`, `tab`; `\s` is a space |
-| `type <text>` | one `key` per character (`\s` for a space) |
+| `press <buttons> [n]` | hold them for n steps (default 1), then let them go; a button already held is no new press (a warning on stderr) and stays held after |
+| `key <c>` | a key typed (`side08_set_key`): exactly one character (code point), or `enter`, `space`, `backspace`, `tab`; escapes: `\s` space, `\#` `#` (a bare `#` after a space starts a comment), `\\` backslash, `\t` tab, `\b` backspace, `\r` and `\n` both Enter (`"\r"`) |
+| `type <text>` | one `key` per character, same escapes |
 | `mouse <x> <y> [b]` | the mouse (`side08_set_mouse`): b is 1 left, 2 right, 4 middle |
-| `moment <name>` | the current frame saved as `<name>.png` in the out folder, and listed |
+| `moment <name>` | the current frame saved as `<name>.png` in the out folder, and listed; names are letters, digits, `. _ -`, each once, not starting `frame-` |
 | `pause` / `resume` | `side08_set_paused(1)` / `(0)` |
 | `reset` | `side08_reset()` |
 
 Buttons are letters `L R U D O X M` (left, right, up, down, O, X, the menu bit), in one word or several (`OX`,
-`L O`), or the words `left right up down menu`, or a number (`0x30`). `press M` opens the pause menu, as a page's
+`L O`), or the words `left right up down menu`, or a number up to `0x7f` (`0x30`). `press M` opens the pause menu, as a page's
 Enter would: api.h's menu-bit rule.
 
 ```
@@ -104,8 +105,9 @@ step 98 moment after_reset frame 54 hash 69d97d23
 end step 98 fc 8 frames 54
 ```
 
-- The header: the cart and the script (paths relative to the repo when in it, else the file name; the first 16 hex
-  digits of each file's SHA-256), the seed, `steps n` when given.
+- The header: the cart and the script, each as its path relative to the repo when it is in the repo (symlinks
+  resolved), else `carts:<file name>` (found again by `check.mjs` in the carts folders), with the first 16 hex digits
+  of the file's SHA-256; the seed; `steps n` when given.
 - A drawn frame (`side08_frame_drawn() == 1`): `step <s> fc <frame count> frame <n> hash <h> held <buttons>`. `s` is
   the step that drew it, counted from 1 since the run started (a reset doesn't restart it); `fc` is
   `side08_frame_count()` (0 again after a reset); `n` counts drawn frames since the run started, the number
@@ -119,22 +121,32 @@ end step 98 fc 8 frames 54
 
 ## check.mjs: what passed is kept
 
-A kept listing is `step.mjs`'s listing, in `tools/expected/<cart>.<script>.txt`. Its header names the cart, the
-script and the seed, so it replays by itself.
+A kept listing is `step.mjs`'s listing, in `tools/expected/<cart file name>--<script name>.txt` (`-2`, `-3`... when
+another pair has that name; a pair's file is found again by its header). Its header names the cart, the script and
+the seed, so it replays by itself.
+
+A cart (or script) outside the repo, such as Woodworm in `~/Downloads`, is named `carts:<file name>`. `check.mjs`
+looks for it by that name in the carts folders, `--carts <dir>` and the `SIDE08_CARTS` variable (several folders
+joined by `:`; each searched three folders deep), and prefers the file whose SHA-256 is the header's. `--write`
+refuses a file it couldn't find again that way.
 
 ```sh
 node tools/check.mjs --write test/carts/inputtest.p8 tools/scripts/inputtest.txt   # keep (or update) it
 node tools/check.mjs                                     # every kept listing
-node tools/check.mjs tools/expected/inputtest.inputtest.txt
+node tools/check.mjs tools/expected/inputtest.p8--inputtest.txt
+SIDE08_CARTS=~/Downloads node tools/check.mjs --write ~/Downloads/woodworm.p8.png ~/Downloads/woodworm.txt
 node tools/check.mjs test/carts/inputtest.p8 tools/scripts/inputtest.txt
 ```
 
-Options: `--expected dir` (instead of `tools/expected/`), `--out dir` (default `tools/out/check/`), `--scale n` /
+Options: `--carts dir`, `--expected dir` (instead of `tools/expected/`), `--out dir` (default `tools/out/check/`), `--scale n` /
 `--x4`, `--max n` (lines and pictures shown, default 10).
 
-Exit 0 when the replay gives the kept listing line for line; 1 when it doesn't: the first differing lines (kept and
-now), a note when the cart or the script changed since, and a picture of each differing frame as side-08 draws it now
-(`<out>/<kept name>/frame-<n>.png`). The kept file holds hashes only: the picture of a frame as it was is the old
+Frames are compared by their number (a frame only kept, only now, or different), the other lines as a sequence (a
+line added or dropped is that line only). Exit 0 when every listing checked matches; 1 when one differs: what
+differs (kept and now), a note when the cart or the script changed since it was kept, and a picture of each
+differing frame and moment as side-08 draws it now (`<out>/<kept name>/frame-<n>.png`, `moment-<name>.png`). A kept
+listing whose cart or script isn't there is skipped (`skip <file>: cart not there`); exit 2 when nothing could be
+checked, or on an error. The kept file holds hashes only: the picture of a frame as it was is the old
 core's, to make by checking it out. A hash that moves is looked at, with its pictures, before `--write` accepts it.
 
 Kept here: the repo's test carts only. Lexaloffle's carts and pictures of them are not committed.
@@ -152,7 +164,15 @@ node tools/proof.mjs
    exits 1, names that frame, and writes its picture, whose pixels hash to the real value.
 4. The PNGs decode (signature, IHDR, CRCs, inflated rows) to the frame: their FNV-1a is the listing's hash, at x1,
    and at x4 once the 4x4 blocks are folded back.
-5. Another seed draws differently and alike twice; a bad script is refused.
+5. Another seed draws differently and alike twice; bad scripts and flags are refused; a BOM, CRLF, `key \#`,
+   `key \n` and a press of a held button do what this page says.
+6. A listing over 64 KiB comes whole through a pipe.
+7. The same inputs played through `tools/` and through `platform/web/test/driver.mjs` give the same hashes.
+8. `check.mjs` with kept listings shorter, longer, with a line added, a moment moved, a cart missing, the
+   `<cart> <script>` form, a script changed since, a cart outside the repo (`--carts`, `SIDE08_CARTS`).
+
+`.gitattributes` keeps the kept listings, the scripts (LF) and `.p8` carts byte for byte, as their SHA-256 in the
+headers needs.
 
 ## What the listing can't promise
 
