@@ -65,7 +65,30 @@
 //     'failed'), dry (the worklet's count of times its queue ran dry while fed:
 //     0 is the goal), dryIdle, queuedMs (the worklet's queue at its last
 //     report), targetMs, burstMs, pulled, sent, discarded (samples),
-//     overflow, error }
+//     overflow, error, dryEvents }
+//   dryEvents: the last DRY_EVENTS times the queue ran dry while fed, oldest
+//     first, to tell what emptied it. Each: {
+//       at            performance.now() when the main thread heard of it
+//       audioTime     the context's time of the block that ran dry
+//       mode, targetMs, burstMs   ours then
+//       reportQueuedMs   the queue at the worklet's report before it
+//       lastPostAgoMs    how long before the dry block the main thread last
+//                        posted samples (by the context's clock)
+//       lastPostQueueMs  the queue the main thread reckoned it held after that
+//                        post (its estimate: about the target)
+//       sinceStepMs      performance.now() since the last afterStep, when heard
+//       maxFrameGapMs    the longest gap between animation frames from 1 s
+//                        before it was heard to 200 ms after (null until then):
+//                        a main thread that stalled
+//       worklet       the audio thread's view (worklet.js, dryInfo):
+//                     queuedBeforeMs, sinceFedMs, lastFedSamples, runMs,
+//                     runMax1sMs, lateMax1sMs: an output that rendered a long
+//                     run at once (a late callback catching up) }
+//     Reading them: maxFrameGapMs near or above targetMs - burstMs: the page
+//     stalled; a large runMs or lateMax1sMs with small frame gaps: the audio
+//     thread was late and caught up; lastPostQueueMs well above what the
+//     worklet had (queuedBeforeMs plus what it played since): our estimate
+//     was wrong.
 //   window.side08Audio.context: the AudioContext in use (or null).
 // In a frame (window.parent is another window) the stats are also posted to
 // the parent once a second: {side08Audio: stats}.
@@ -108,6 +131,14 @@
   let ctxSeenAt = 0; // the step time it was first seen at
   let volume = -1;
   let idled = false; // {idle} posted since the last samples
+  // diagnosis of a dry queue (stats().dryEvents)
+  const DRY_EVENTS = 8;
+  const dryEvents = [];
+  let dryHeard = 0; // the worklet's dry count last heard
+  let lastStepAt = null; // performance.now() at the last afterStep
+  let lastPost = null; // {ct, queueMs} at the last samples posted
+  const gaps = []; // [performance.now(), ms since the frame before], 3 s of them
+  let lastWatch = null;
   let noContext = false; // the browser has no AudioContext
   let burst = 0; // s: the most the audio clock moves at once (the output's buffer)
   let frameNow = null; // performance.now() of the last step's animation frame
@@ -149,8 +180,15 @@
       .then((kind) => {
         if (ctx !== c) return; // dropped meanwhile (closed)
         const n = new g.AudioWorkletNode(c, 'side08-sound', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+        dryHeard = 0;
         n.port.onmessage = (e) => {
-          if (node === n) rep = e.data;
+          if (node !== n) return;
+          const prev = rep;
+          rep = e.data;
+          if (rep.dry > dryHeard) {
+            dryHeard = rep.dry;
+            heardDry(rep, prev);
+          }
         };
         n.onprocessorerror = (e) => {
           if (node !== n) return;
@@ -334,7 +372,40 @@
     }
   }
 
+  function heardDry(r, prev) {
+    const now = g.performance.now();
+    const w = r.dryInfo || {};
+    dryEvents.push({
+      at: now,
+      audioTime: w.time,
+      mode: live ? 'output' : 'time',
+      targetMs: targetS() * 1000,
+      burstMs: burst * 1000,
+      reportQueuedMs: prev ? (prev.queued * 1000) / RATE : null,
+      lastPostAgoMs: lastPost && w.time != null ? (w.time - lastPost.ct) * 1000 : null,
+      lastPostQueueMs: lastPost ? lastPost.queueMs : null,
+      sinceStepMs: lastStepAt == null ? null : now - lastStepAt,
+      maxFrameGapMs: null,
+      worklet: w,
+    });
+    if (dryEvents.length > DRY_EVENTS) dryEvents.shift();
+  }
+
+  // Once a frame (the watcher): the frame gaps, and the events' gap filled in.
+  function watchFrames(now) {
+    if (lastWatch != null) gaps.push([now, now - lastWatch]);
+    lastWatch = now;
+    while (gaps.length && now - gaps[0][0] > 3000) gaps.shift();
+    for (const ev of dryEvents) {
+      if (ev.maxFrameGapMs != null || now - ev.at < 200) continue;
+      let max = 0;
+      for (const [at, gap] of gaps) if (at >= ev.at - 1000 && at <= ev.at + 200) max = Math.max(max, gap);
+      ev.maxFrameGapMs = max;
+    }
+  }
+
   function afterStep(rt, result, info) {
+    lastStepAt = g.performance.now();
     // a hook before this one trapped: the step's sound is not pulled
     if (crashed()) {
       idle();
@@ -361,8 +432,10 @@
       // the queue as it will be at its own time (info.time), so the pulls are
       // spread over the steps; the last aims at the full TARGET.
       const lag = Math.max(0, g.performance.now() - t - STEP_MS);
-      const want = Math.floor(played() + targetS() * RATE - (lag * RATE) / 1000 - sent);
+      const est = played();
+      const want = Math.floor(est + targetS() * RATE - (lag * RATE) / 1000 - sent);
       pull(Math.min(want, MAX_PULL), true);
+      if (want > 0) lastPost = { ct: ctx.currentTime, queueMs: ((sent - est) * 1000) / RATE };
     } else {
       carry += (elapsed * RATE) / 1000;
       const n = Math.floor(carry);
@@ -392,6 +465,7 @@
       discarded,
       overflow: rep ? rep.overflow : 0,
       error,
+      dryEvents: dryEvents.map((e) => ({ ...e, worklet: { ...e.worklet } })),
     };
   }
 
@@ -406,7 +480,10 @@
   });
   // Hidden, for any reason: 'visibilitychange', 'pagehide', 'offscreen' (no
   // animation frames for a framed player out of view).
-  hooks.hidden.push(() => idle());
+  hooks.hidden.push(() => {
+    idle();
+    lastWatch = null; // no frames while hidden: not a stall
+  });
   hooks.sound.push(() => syncVolume());
 
   if (typeof g.addEventListener === 'function') {
@@ -420,6 +497,7 @@
   if (typeof g.requestAnimationFrame === 'function') {
     const watch = () => {
       if (crashed()) idle();
+      watchFrames(g.performance.now());
       g.requestAnimationFrame(watch);
     };
     g.requestAnimationFrame(watch);

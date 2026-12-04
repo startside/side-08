@@ -20,14 +20,22 @@
 //     {idle: true}             nothing more is coming for a while (the page is
 //                              hidden): the queue may run dry without counting
 //   worklet -> main (every REPORT_BLOCKS blocks, and at once when it runs dry)
-//     {played, time, dry, dryIdle, queued, overflow, sampleRate}
+//     {played, time, dry, dryIdle, queued, overflow, sampleRate, dryInfo}
 //       played   samples (22050 Hz) taken from the queue since the start, the
 //                flushed ones included;
 //       time     the context's time (s) at the end of the block just played;
 //       dry      the times the queue ran dry while it was being fed;
 //       dryIdle  the times it ran dry after {idle} or {flush} (not faults:
 //                nothing more was sent); none before the first samples;
-//       queued   samples left in the queue.
+//       queued   samples left in the queue;
+//       dryInfo  the last time it ran dry while fed, as the audio thread saw
+//                it: {time (context s), queuedBeforeMs (the queue when that
+//                block began), sinceFedMs (context time since samples last
+//                came), lastFedSamples, runMs (frames rendered back to back,
+//                within a wall-clock millisecond or so: the output's burst
+//                then), runMax1sMs and lateMax1sMs (the longest such run, and
+//                how late a run began after the one before, beyond the
+//                audio that one rendered, over the second before)}; wall times from Date.now().
 //
 // Any context rate works (3000 Hz up): below 22050 Hz a frame moves past
 // several samples, so it waits for 3 + floor(22050 / rate) of them.
@@ -68,6 +76,16 @@
       this.blockLen = 128; // the last block's length (frames)
       // the samples one output frame can move past, besides the 3 read
       this.need = 3 + Math.floor(this.step);
+      // for dryInfo
+      this.fedAt = 0;
+      this.fedN = 0;
+      this.wall = null;
+      this.run = 0;
+      this.runMax = 0;
+      this.runAt = 0;
+      this.lateMax = 0;
+      this.lateAt = 0;
+      this.dryInfo = null;
       this.port.onmessage = (e) => this.message(e.data);
     }
 
@@ -87,6 +105,8 @@
         }
         this.count += n;
         if (n > 0) this.fed = true;
+        this.fedAt = g.currentTime;
+        this.fedN = n;
       } else if (d && d.flush) {
         this.played += this.count;
         this.head = (this.head + this.count) & (CAPACITY - 1);
@@ -109,6 +129,7 @@
         queued: this.count,
         overflow: this.overflow,
         sampleRate: g.sampleRate,
+        dryInfo: this.dryInfo,
       });
     }
 
@@ -123,6 +144,8 @@
       const step = this.step;
       let { head, count, xm1, frac } = this;
       let ranDry = false;
+      const queuedBefore = count;
+      this.timing(n);
       for (let i = 0; i < n; i++) {
         if (count < need) {
           // x0, x1 and x2 are read, and the step may move past floor(step)
@@ -159,6 +182,16 @@
         if (this.fed) {
           this.dry++;
           now = true;
+          const ms = 1000 / g.sampleRate;
+          this.dryInfo = {
+            time: g.currentTime,
+            queuedBeforeMs: (queuedBefore * 1000) / IN_RATE,
+            sinceFedMs: (g.currentTime - this.fedAt) * 1000,
+            lastFedSamples: this.fedN,
+            runMs: this.run * ms,
+            runMax1sMs: this.runMax * ms,
+            lateMax1sMs: this.lateMax,
+          };
         } else if (this.wasPlaying) {
           this.dryIdle++;
           now = true;
@@ -173,6 +206,36 @@
         this.report();
       }
       return true;
+    }
+
+    // The audio thread's own timing, for dryInfo: blocks rendered back to
+    // back (a burst; a catch-up after a late callback), and how late a block
+    // came, by the wall clock (Date.now(), a millisecond or so).
+    timing(n) {
+      const wall = g.Date ? g.Date.now() : 0;
+      const ms = 1000 / g.sampleRate;
+      const t = g.currentTime;
+      if (t - this.lateAt > 1) this.lateMax = 0;
+      if (this.wall != null && wall - this.wall < Math.max(1, (n * ms) / 2)) {
+        this.run += n;
+      } else {
+        // a new run: late by what the wall clock took beyond the last run's audio
+        if (this.wall != null) {
+          const late = wall - this.runWall - this.run * ms;
+          if (late >= this.lateMax) {
+            this.lateMax = late;
+            this.lateAt = t;
+          }
+        }
+        this.run = n;
+        this.runWall = wall;
+      }
+      if (t - this.runAt > 1) this.runMax = 0;
+      if (this.run >= this.runMax) {
+        this.runMax = this.run;
+        this.runAt = t;
+      }
+      this.wall = wall;
     }
   }
 
