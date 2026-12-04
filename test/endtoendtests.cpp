@@ -1056,6 +1056,22 @@ TEST_CASE("Loading and running carts") {
 
         vm->CloseCart();
     }
+    SUBCASE("a missing field is nil, not the global of that name"){
+        // Dank Tomb: fw.id, read through a parameter, gave the cart's global id
+        vm->LoadCart("field_not_global_test.p8", false);
+        vm->vm_run();
+        vm->Step();
+
+        CHECK(vm->GetBiosError() == "");
+        CHECK(vm->ExecuteLua("function fieldparam() return r_param == nil end", "fieldparam"));
+        CHECK(vm->ExecuteLua("function fieldupval() return r_upval == nil end", "fieldupval"));
+        // a table set as _ENV still reaches the API
+        CHECK(vm->ExecuteLua("function envlocal() return r_envlocal == 3 end", "envlocal"));
+        CHECK(vm->ExecuteLua("function envloop() return r_envloop == 3 end", "envloop"));
+        CHECK(vm->ExecuteLua("function envup() return r_envup == 3 end", "envup"));
+
+        vm->CloseCart();
+    }
     SUBCASE("tilde (~) operator (bxor) test"){
         vm->LoadCart("tilde_bxor_test.p8", false);
         vm->vm_run();

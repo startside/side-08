@@ -1,0 +1,50 @@
+pico-8 cartridge // http://www.pico-8.com
+version 16
+__lua__
+-- a table read that finds
+-- nothing gives nil, even when
+-- a global has the key's name
+-- (dank tomb: fw.id gave the
+-- global id, its tile grid)
+id={1,2}
+fw={}
+function get(t,k)
+ local v=t[k]
+ return v
+end
+local up=fw
+function getup()
+ return up.id
+end
+r_param=get(fw,"id")
+r_upval=getup()
+
+-- with _ENV pointed at a
+-- table, the api still works
+e={x=3.5}
+function envlocal()
+ local _ENV=e
+ return flr(x)
+end
+function envloop()
+ for _ENV in all({e}) do
+  y=flr(x)
+ end
+end
+function envup()
+ local _ENV=e
+ return function()
+  return flr(x)
+ end
+end
+r_envlocal=envlocal()
+envloop()
+r_envloop=e.y
+r_envup=envup()()
+
+function _draw()
+ cls()
+ print(tostr(r_param),0,0,7)
+ print(tostr(r_upval),0,8,7)
+ print(r_envlocal..r_envloop..r_envup,0,16,7)
+end
