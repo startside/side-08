@@ -29,6 +29,8 @@
 //                nothing more was sent); none before the first samples;
 //       queued   samples left in the queue.
 //
+// Any context rate works (3000 Hz up): below 22050 Hz a frame moves past
+// several samples, so it waits for 3 + floor(22050 / rate) of them.
 // It resamples 22050 Hz to the context's rate with a 4-point cubic (Hermite)
 // interpolator whose position and history carry over from block to block and
 // message to message, so the block boundaries are invisible. When the queue
@@ -63,6 +65,9 @@
       this.overflow = 0;
       this.blocks = 0;
       this.wasPlaying = false; // the last block played samples to its end
+      this.blockLen = 128; // the last block's length (frames)
+      // the samples one output frame can move past, besides the 3 read
+      this.need = 3 + Math.floor(this.step);
       this.port.onmessage = (e) => this.message(e.data);
     }
 
@@ -70,7 +75,9 @@
       if (d instanceof Int16Array) {
         let n = d.length;
         if (this.count + n > CAPACITY) {
-          this.overflow += this.count + n - CAPACITY; // never expected: dropped
+          const lost = this.count + n - CAPACITY; // never expected: dropped,
+          this.overflow += lost; // and counted as played so the main
+          this.played += lost; // thread's count of the queue stays right
           n = CAPACITY - this.count;
         }
         let w = (this.head + this.count) & (CAPACITY - 1);
@@ -96,7 +103,7 @@
     report() {
       this.port.postMessage({
         played: this.played,
-        time: g.currentTime + 128 / g.sampleRate,
+        time: g.currentTime + this.blockLen / g.sampleRate,
         dry: this.dry,
         dryIdle: this.dryIdle,
         queued: this.count,
@@ -109,14 +116,18 @@
       const out = outputs[0];
       const ch0 = out[0];
       const n = ch0.length;
+      this.blockLen = n;
+      const need = this.need;
       const buf = this.buf;
       const M = CAPACITY - 1;
       const step = this.step;
       let { head, count, xm1, frac } = this;
       let ranDry = false;
       for (let i = 0; i < n; i++) {
-        if (count < 3) {
-          // x0, x1 and x2 are needed: silence, the place kept
+        if (count < need) {
+          // x0, x1 and x2 are read, and the step may move past floor(step)
+          // + 1 samples (a context slower than 22050 Hz): silence, the place
+          // kept
           ch0[i] = 0;
           ranDry = true;
           continue;
