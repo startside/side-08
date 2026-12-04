@@ -37,10 +37,14 @@ function envup()
   return flr(x)
  end
 end
+function envparam(_ENV)
+ return flr(x)+x
+end
 r_envlocal=envlocal()
 envloop()
 r_envloop=e.y
 r_envup=envup()()
+r_envparam=envparam(e)
 
 function _draw()
  cls()

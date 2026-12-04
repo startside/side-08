@@ -1069,6 +1069,8 @@ TEST_CASE("Loading and running carts") {
         CHECK(vm->ExecuteLua("function envlocal() return r_envlocal == 3 end", "envlocal"));
         CHECK(vm->ExecuteLua("function envloop() return r_envloop == 3 end", "envloop"));
         CHECK(vm->ExecuteLua("function envup() return r_envup == 3 end", "envup"));
+        // a parameter named _ENV: flr from the API, x from the table (3 + 3.5)
+        CHECK(vm->ExecuteLua("function envparam() return r_envparam == 6.5 end", "envparam"));
 
         vm->CloseCart();
     }
