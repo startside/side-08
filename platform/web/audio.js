@@ -79,7 +79,9 @@
 // browser): nothing is said at the hook; a gesture says it, as without it,
 // once begun. Nothing else is begun by it: no frame
 // watch, nothing pulled, and a gesture after it is remembered as before,
-// until the module is made (which may fail: the context then stays unused).
+// until the module is made. When it can't be (side08Runtime.ready
+// rejects), the context made at the hook is closed, its worklet with it, and
+// pico8_audio_context emptied.
 // Suspended then (a suspend() made while held): nothing is made; a
 // remembered gesture waits for resume, as below.
 // Suspended (the suspend hook: side08Runtime.suspend()): no pulls (afterStep
@@ -662,11 +664,30 @@
 
   // Held: begin() was called, maybe within a gesture: the context now, inside
   // that call; the rest (the watch, the pulls) once the module is made.
-  hooks.begin.push(() => {
+  hooks.begin.push((rt) => {
     // suspended (the suspend hook comes just after this one): a remembered
     // gesture waits for resume
     if (begun || isSuspended() || (g.pico8_state && g.pico8_state.side08_suspended)) return;
+    const had = ctx;
     unlock(true);
+    const c = ctx;
+    if (!c || c === had || !ours || !rt || !rt.ready || typeof rt.ready.then !== 'function') return;
+    // made here: closed (its worklet with it) when the module can't be made,
+    // since nothing will ever play on it
+    rt.ready.then(
+      () => {},
+      () => {
+        if (ctx !== c) return; // let go already
+        drop();
+        if (g.pico8_audio_context === c) g.pico8_audio_context = null;
+        try {
+          const p = c.close();
+          if (p && p.catch) p.catch(() => {});
+        } catch (e) {
+          // already closed
+        }
+      },
+    );
   });
 
   hooks.suspend.push(() => {

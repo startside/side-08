@@ -1376,6 +1376,29 @@ scenario('held, the begin hook while the module fails: the context made, nothing
   check(err && page.audio.contexts.length === 1 && page.rafs === 0 && page.stats.pulled === 0, `begin() rejected (${err && err.message}); ${page.audio.contexts.length} context made at begin(), ${page.rafs} frames asked for, ${page.stats.pulled} pulled`);
 });
 
+scenario('held, the module fails after the begin hook made the context: the context closed, its worklet disconnected, none made again', async (check) => {
+  for (const delay of [0, 20]) {
+    // delay: ticks before the factory rejects (20: the worklet loaded by then)
+    const factory = async () => {
+      for (let i = 0; i < delay; i++) await tick();
+      throw new Error('no wasm (test)');
+    };
+    const page = await makePage({ audio: { sampleRate: 48000 }, held: true, globals: { createSide08: factory } });
+    let err = null;
+    page.context.addEventListener('click', () => page.rt.begin(MUSICTEST).catch((e) => (err = e)));
+    page.fire('win:', 'click', { target: page.context.document.body });
+    const ctx = page.audio.ctx;
+    const node = () => page.audio.node;
+    for (let i = 0; i < delay + 10; i++) await tick();
+    const hadNode = !!node();
+    check(err && ctx && ctx.state === 'closed', `delay ${delay}: begin() rejected (${err && err.message}); the context made at begin() is ${ctx && ctx.state}`);
+    check(page.context.side08Audio.context === null && page.context.pico8_audio_context === null && page.stats.context === 'none' && (!hadNode || node().to === null), `delay ${delay}: let go (side08Audio.context, pico8_audio_context null), the worklet ${hadNode ? (node().to === null ? 'disconnected' : 'still connected') : 'never made'}`);
+    await page.gesture();
+    page.run(1);
+    check(page.audio.contexts.length === 1 && page.rafs === 0 && page.stats.pulled === 0, `delay ${delay}: a gesture after: no context made again (${page.audio.contexts.length}), ${page.rafs} frames, ${page.stats.pulled} pulled`);
+  }
+});
+
 scenario('a closed context let go: the next one has not run, so its refused resume is not said', async (check) => {
   const page = await makePage({ audio: { sampleRate: 48000 } });
   await page.gesture();
