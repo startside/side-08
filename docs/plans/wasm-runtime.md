@@ -239,12 +239,15 @@ A cart is in when:
 - **Its report in phase 5 is clean**: it plays on side-08 as in the official player. The official side of that
   comparison is an export of the cart, made by a person with PICO-8.
 
-The first two candidates, named by the user on December 4, 2026, each waiting on its licence:
+The first three candidates, named by the user on December 4, 2026, each waiting on its licence:
 
 - **Woodworm** (spratt): `~/Downloads/woodworm.p8.png`.
-- **Moss Moss** (noelcody): `~/Downloads/Moss Moss 1.5/pico8/moss_moss.p8.png`. Its release also holds the game
-  exported by PICO-8 as programs (macOS, Windows, Linux, Raspberry Pi): the official runtime, on this Mac, for a
-  person to play beside side-08. No web export is in it, and phase 5's tool drives the web player.
+- **Moss Moss** (noelcody): `~/Downloads/Moss Moss 1.5/pico8/moss_moss.p8.png`.
+- **Prism Planet** (its author to read on its page): `~/Downloads/Prism Planet 1.3/pico8/Prism Planet.p8.png`.
+
+The releases of Moss Moss and Prism Planet also hold each game exported by PICO-8 as programs (macOS, Windows,
+Linux, Raspberry Pi): the official runtime, on this Mac, for a person to play beside side-08. No web export is in
+them, and phase 5's tool drives the web player.
 
 ## What could stop it
 
