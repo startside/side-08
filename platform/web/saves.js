@@ -7,26 +7,34 @@
 //   <script src="runtime.js"></script>
 //
 // A save is the core's own text for one cartdata key (64 numbers, 8 hex digits
-// each, 8 a line: api.h), stored as it is, one record per key.
+// each, 8 a line: api.h), stored as it is, one record per key. A key is
+// printable ASCII, 1 to 64 characters.
 //
 // --- Where the saves go ----------------------------------------------------------
 // The page's own functions, when it sets them before the first step:
 //
 //   window.side08Saves = {
-//     getAll(),         every save the page keeps: {key: text} or a Map, or a
-//                       promise of one. Asked once, before the cart's first
-//                       step, and awaited (it may answer late).
-//     put(key, text),   writes one save; may return a promise (a rejection is
-//                       retried a second later, with the key's latest text).
+//     getAll(),         every save the page keeps: a plain object {key: text}
+//                       or a Map, or a promise of one ({} when it keeps none).
+//                       Asked once, before the cart's first step, and awaited
+//                       (it may answer late). Anything else (undefined, null,
+//                       an array, another kind of object) is a failed read.
+//     put(key, text),   writes one save; may return a promise. One put per key
+//                       at a time: the next waits until it settles. A rejection
+//                       is retried at the key's next second, with its latest
+//                       text. The page's store is last-writer-wins: two pages
+//                       playing the same cart write over each other.
 //     timeout,          optional: ms to wait for getAll (default 10000; 0 waits
 //                       for ever).
 //   };
 //
 // Without them: IndexedDB, our own store (database "side08", object store
 // "saves", the key is the cartdata key, the value the text), read whole before
-// the first step too. Without IndexedDB either (a sandboxed frame has none):
-// the saves live in memory for the page's life only, and system_messages says
-// so.
+// the first step too (10 s at most). Each write checks, in its transaction, that
+// the record is still what this page last read or wrote: one changed by another
+// tab is not written over (that key stops being written, said).
+// Without IndexedDB at all (a sandboxed frame has none): the saves live in
+// memory for the page's life only, said in system_messages.
 //
 // In a frame whose page keeps the saves, side08SavesOverMessages(parent) makes
 // the two functions out of postMessage (frame.html does):
@@ -34,7 +42,12 @@
 //   page -> frame  {side08Saves: 'all', id, saves: {key: text}}  or  {..., error}
 //   frame -> page  {side08Saves: 'put', id, key, text}
 //   page -> frame  {side08Saves: 'done', id}  or  {side08Saves: 'done', id, error}
-// The frame takes messages from that window only (event.source).
+// The id is a string, unique to this page (a random part, then a count); the
+// page echoes it. The frame takes from that window only (event.source) the
+// answer of the type its request expects ('all' to 'getAll', 'done' to 'put'),
+// for an id still waiting. An 'all' without an object `saves` is a failed read.
+// Defaults: getAll waits 30 s (the timeout option), a put 10 s (putTimeout),
+// then fails and is retried.
 //
 // --- When a save is written --------------------------------------------------------
 //   - After every step the outbox (api.h) is drained: the core puts there a
@@ -49,22 +62,32 @@
 //     a page across a frame, a put returning a promise) may not finish once the
 //     page is gone: what was written at the last visibilitychange is what is
 //     sure to be kept.
-//   - Nothing is written while the stepping has stopped (a step that trapped)
-//     until the page is hidden or a cart (re)starts.
+//   - A step that trapped (side08Runtime.crashed): memory may be half written.
+//     Until a cart (re)starts, being hidden writes only what was waiting from
+//     the good steps before (no side08_save_flush, the outbox not read); the
+//     first (re)start after it puts what the closing cart wrote in unwritten(),
+//     not in the store.
 //
 // --- When the saves can't be read: no write that could lose a save ------------
 // The core reads a save on the spot, inside the cart's cartdata(): a save not
 // given before the first step reads as empty, and writing what the cart then
 // makes of it would replace the stored one. So:
-//   - getAll rejects (or answers something that isn't saves), or IndexedDB
-//     opens but can't be read: the cart starts with no saves, and nothing is
-//     written for the rest of the page's life. Said in system_messages.
+//   - getAll rejects or answers something that isn't saves, or IndexedDB can't
+//     be opened, read, or answers in 10 s: the cart starts with no saves, and
+//     nothing is written for the rest of the page's life. Said in
+//     system_messages.
 //   - getAll doesn't answer within its timeout: the cart starts with no saves,
-//     nothing is written. Should getAll answer later, its saves are put in the
-//     core's store, and writing starts at the next cart (re)start (the shell's
-//     reset, the pause menu's "reset cart"): that cart reads them.
-//   - An entry of getAll's answer that isn't a string: that key is never
-//     written.
+//     nothing is written. Should getAll answer later: when the cart hasn't read
+//     any save yet (no cartdata() since it started, nothing it wrote held
+//     back), its saves are put in the core's store and writing starts at once;
+//     otherwise they are put in the core's store and writing starts at the
+//     next cart (re)start (the shell's reset, the pause menu's "reset cart",
+//     load()), whose cart reads them. A late rejection: nothing is written.
+//   - An entry that isn't a save (not text, not 512 hex digits once spaces and
+//     newlines are taken out) or whose key isn't printable ASCII: that key is
+//     never written.
+//   - IndexedDB closed under us (another tab upgrading it): nothing is written
+//     from then.
 // What a session doesn't write is kept in memory for the page to see:
 // side08Runtime.saves.unwritten().
 //
@@ -73,9 +96,10 @@
 //   writing      true when writes go to the store (false: read-only, above)
 //   writes       put calls made; failures: those that failed
 //   readStore()  a promise of what the store holds now: {key: text}
-//   pending()    {key: text} waiting for their second
-//   unwritten()  {key: text} held back by a read-only session
-//   flush()      writes every key waiting, now; a promise, settled when they are
+//   pending()    {key: text} waiting for their second (or their put)
+//   unwritten()  {key: text} held back (keys not printable ASCII escaped \xNN)
+//   flush()      writes every key waiting, now; a promise, true once all are
+//                written, false when some failed or after 15 s
 
 (function () {
   'use strict';
@@ -83,35 +107,64 @@
   const g = globalThis;
   const RATE_MS = 1000;
   const DEFAULT_TIMEOUT_MS = 10000;
+  const BRIDGE_TIMEOUT_MS = 30000;
+  const BRIDGE_PUT_TIMEOUT_MS = 10000;
+  const IDB_TIMEOUT_MS = 10000;
+  const FLUSH_MAX_MS = 15000;
   const DB_NAME = 'side08';
   const DB_STORE = 'saves';
   const DB_VERSION = 1;
 
+  const tag = (x) => Object.prototype.toString.call(x);
+  // A plain object, from this realm or another (postMessage clones).
+  const isPlain = (x) => {
+    if (!x || typeof x !== 'object' || tag(x) !== '[object Object]') return false;
+    const p = Object.getPrototypeOf(x);
+    return p === null || Object.getPrototypeOf(p) === null;
+  };
+
   // --- the frame's half of the postMessage bridge ---------------------------------
   g.side08SavesOverMessages = function (target, opts) {
-    const timeout = opts && opts.timeout != null ? opts.timeout : DEFAULT_TIMEOUT_MS;
+    opts = opts || {};
+    const timeout = opts.timeout != null ? opts.timeout : BRIDGE_TIMEOUT_MS;
+    const putTimeout = opts.putTimeout != null ? opts.putTimeout : BRIDGE_PUT_TIMEOUT_MS;
+    let nonce;
+    try {
+      nonce = Array.from(g.crypto.getRandomValues(new Uint32Array(2)), (v) => v.toString(36)).join('');
+    } catch (e) {
+      nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
     let next = 1;
-    const waiting = new Map();
+    const waiting = new Map(); // id -> { expect, resolve, reject, timer }
     g.addEventListener('message', (e) => {
       const d = e.data;
-      if (e.source !== target || !d || typeof d !== 'object') return;
-      if (d.side08Saves !== 'all' && d.side08Saves !== 'done') return;
+      if (e.source !== target || !d || typeof d !== 'object' || typeof d.id !== 'string') return;
       const w = waiting.get(d.id);
-      if (!w) return;
+      if (!w || d.side08Saves !== w.expect) return;
       waiting.delete(d.id);
+      if (w.timer != null && g.clearTimeout) g.clearTimeout(w.timer);
       if (d.error != null) w.reject(new Error(String(d.error)));
-      else w.resolve(d.side08Saves === 'all' ? d.saves : undefined);
+      else if (w.expect === 'all' && !isPlain(d.saves)) w.reject(new Error('the page answered without saves'));
+      else w.resolve(w.expect === 'all' ? d.saves : undefined);
     });
-    const ask = (msg) =>
+    const ask = (msg, expect, ms) =>
       new Promise((resolve, reject) => {
-        const id = next++;
-        waiting.set(id, { resolve, reject });
+        const id = `${nonce}:${next++}`;
+        const w = { expect, resolve, reject, timer: null };
+        if (ms > 0 && typeof g.setTimeout === 'function') {
+          w.timer = g.setTimeout(() => {
+            waiting.delete(id);
+            reject(new Error(`the page gave no answer in ${ms} ms`));
+          }, ms);
+        }
+        waiting.set(id, w);
         target.postMessage(Object.assign({ id }, msg), '*');
       });
     return {
       timeout,
-      getAll: () => ask({ side08Saves: 'getAll' }),
-      put: (key, text) => ask({ side08Saves: 'put', key, text }),
+      // getAll's own timeout is saves.js's (it keeps listening for a late answer).
+      getAll: () => ask({ side08Saves: 'getAll' }, 'all', 0),
+      put: (key, text) => ask({ side08Saves: 'put', key, text }, 'done', putTimeout),
     };
   };
 
@@ -127,15 +180,16 @@
   let store = null; // { mode, put(key, text) -> promise, readAll() -> promise }
   let active = false; // the saves were asked for; the outbox is ours
   let readOnly = false; // nothing written for the page's life
-  let waitLate = false; // getAll timed out: nothing written until it answers and a cart (re)starts
-  let lateSaves = null; // its late answer, put again at each (re)start until writing starts
+  let waitLate = false; // getAll timed out: nothing written until it answers (and maybe a cart (re)starts)
+  let lateSaves = null; // its late answer, put again at the next (re)start, when writing starts
+  let trapped = false; // a step trapped since the last (re)start
   const blocked = new Set(); // keys never written
   const pending = new Map(); // key -> text waiting for its second
-  const unwritten = new Map(); // key -> text a read-only session held back
+  const unwritten = new Map(); // key -> text held back
   const lastWrite = new Map(); // key -> time of its last write
-  const issued = new Map(); // key -> id of its latest put
-  let putId = 0;
-  let inFlight = new Set();
+  const busy = new Set(); // keys with a put in flight
+  const urgent = new Set(); // keys to write as soon as their put settles
+  const inFlight = new Set();
   let wasPaused = 0;
   let failSaid = false;
   const stats = { writes: 0, failures: 0 };
@@ -147,20 +201,27 @@
     if (st && Array.isArray(st.system_messages)) st.system_messages.push(msg);
     console.warn(msg);
   };
+  const goReadOnly = (msg) => {
+    if (!readOnly) say(msg);
+    readOnly = true;
+    for (const [k, t] of pending) unwritten.set(k, t);
+    pending.clear();
+  };
+  const crashed = () => !!(rt && rt.crashed);
 
   // --- the stores --------------------------------------------------------------------
   function pageStore(fns) {
     return {
       mode: 'page',
       put: (key, text) => fns.put(key, text),
-      readAll: () => new Promise((resolve) => resolve(fns.getAll())).then(toObject),
+      readAll: () => new Promise((resolve) => resolve(fns.getAll())).then(toSaves),
     };
   }
 
-  function memoryStore() {
+  function memoryStore(mode = 'memory') {
     const kept = new Map();
     return {
-      mode: 'memory',
+      mode,
       put: (key, text) => void kept.set(key, text),
       readAll: () => Promise.resolve(Object.fromEntries(kept)),
     };
@@ -174,41 +235,56 @@
   const txDone = (tx) =>
     new Promise((resolve, reject) => {
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
 
+  // Resolves to the database; rejects with .noStorage when the page has no
+  // IndexedDB at all (nothing there to lose), plainly otherwise.
   function idbOpen() {
     let idb;
+    let req;
     try {
       idb = g.indexedDB; // a sandboxed frame may throw here
+      if (!idb) throw new Error('no IndexedDB here');
+      req = idb.open(DB_NAME, DB_VERSION);
     } catch (e) {
-      return Promise.reject(e);
+      return Promise.reject(Object.assign(e instanceof Error ? e : new Error(String(e)), { noStorage: true }));
     }
-    if (!idb) return Promise.reject(new Error('no IndexedDB here'));
     return new Promise((resolve, reject) => {
-      const req = idb.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE);
       };
-      req.onsuccess = () => {
-        const db = req.result;
-        db.onversionchange = () => db.close();
-        resolve(db);
-      };
-      req.onerror = () => reject(req.error);
-      req.onblocked = () => reject(new Error('IndexedDB blocked by another tab'));
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+      // onblocked: another tab holds an older version; wait (the timeout decides).
     });
   }
 
   function idbStore(db) {
+    const known = new Map(); // key -> the text last read or written (absent: none)
     return {
       mode: 'indexeddb',
+      known,
       put(key, text) {
-        const tx = db.transaction(DB_STORE, 'readwrite');
-        tx.objectStore(DB_STORE).put(text, key);
-        return txDone(tx);
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(DB_STORE, 'readwrite');
+          const os = tx.objectStore(DB_STORE);
+          let conflict = false;
+          const get = os.get(key);
+          get.onsuccess = () => {
+            if (get.result !== known.get(key)) {
+              conflict = true;
+              tx.abort();
+            } else os.put(text, key);
+          };
+          tx.oncomplete = () => {
+            known.set(key, text);
+            resolve();
+          };
+          tx.onabort = () =>
+            reject(conflict ? Object.assign(new Error('changed by another page'), { conflict: true }) : tx.error || new Error('IndexedDB write aborted'));
+        });
       },
       readAll() {
         const tx = db.transaction(DB_STORE, 'readonly');
@@ -224,12 +300,12 @@
     };
   }
 
-  // getAll's answer as entries; throws when it isn't an object or a Map.
-  function toObject(x) {
-    if (x instanceof Map) return Object.fromEntries(x);
-    if (x && typeof x === 'object') return x;
-    if (x == null) return {};
-    throw new Error('getAll gave ' + typeof x + ', not {key: text}');
+  // getAll's answer; throws when it isn't a plain object or a Map.
+  function toSaves(x) {
+    if (tag(x) === '[object Map]') return Object.fromEntries(x);
+    if (isPlain(x)) return x;
+    const what = x === null ? 'null' : Array.isArray(x) ? 'an array' : typeof x === 'object' ? tag(x) : typeof x;
+    throw new Error(`getAll gave ${what}, not {key: text}`);
   }
 
   function withTimeout(promise, ms) {
@@ -249,66 +325,129 @@
     });
   }
 
-  // --- the core's store -----------------------------------------------------------
-  function putInCore(saves) {
-    let n = 0;
-    for (const [key, text] of Object.entries(saves)) {
-      if (typeof text !== 'string' || !key || key.length > 64) {
-        blocked.add(key);
-        say(`saves: the save for "${key}" is not text; that key won't be written`);
-        continue;
+  // --- keys and texts ----------------------------------------------------------------
+  const KEY_OK = /^[\x20-\x7e]{1,64}$/;
+  const isSaveText = (t) => typeof t === 'string' && /^[0-9a-fA-F]{512}$/.test(t.replace(/\s+/g, ''));
+  // A NUL-terminated string from the module as bytes, and as text when it is
+  // printable ASCII (else escaped \xNN, and not ok).
+  function cstring(ptr) {
+    const h = m.HEAPU8;
+    let end = ptr;
+    while (h[end]) end++;
+    const bytes = h.subarray(ptr, end);
+    let s = '';
+    let ok = bytes.length > 0 && bytes.length <= 64;
+    for (const b of bytes) {
+      if (b >= 0x20 && b < 0x7f) s += String.fromCharCode(b);
+      else {
+        ok = false;
+        s += '\\x' + b.toString(16).padStart(2, '0');
       }
-      m.ccall('side08_save_put', null, ['string', 'string'], [key, text]);
-      n++;
     }
-    return n;
+    return { s, ok };
   }
 
-  // The outbox into `pending` (or `unwritten`, when writes are held).
-  function drain() {
+  // --- the core's store -----------------------------------------------------------
+  function putInCore(saves) {
+    for (const [key, text] of Object.entries(saves)) {
+      if (!KEY_OK.test(key)) {
+        blocked.add(key);
+        say(`saves: a stored key that isn't 1-64 printable ASCII characters is not used or written: "${key}"`);
+      } else if (!isSaveText(text)) {
+        blocked.add(key);
+        say(`saves: the save for "${key}" is not a save (512 hex digits); that key is not read or written`);
+      } else {
+        m.ccall('side08_save_put', null, ['string', 'string'], [key, text]);
+      }
+    }
+  }
+
+  const holding = (key) => readOnly || waitLate || blocked.has(key);
+  let badKeySaid = new Set();
+
+  // The outbox into `pending` (or `unwritten`, when held, or `into` given).
+  function drain(into) {
     const n = m._side08_save_count();
     const out = [];
-    for (let i = 0; i < n; i++) out.push([m.UTF8ToString(m._side08_save_key(i)), m.UTF8ToString(m._side08_save_text(i))]);
+    for (let i = 0; i < n; i++) {
+      const key = cstring(m._side08_save_key(i));
+      const text = m.UTF8ToString(m._side08_save_text(i)); // hex digits and newlines
+      out.push([key, text]);
+    }
     if (n) m._side08_save_clear();
+    if (into && n) say('saves: after a failed step, what the closing cart wrote is kept aside (side08Runtime.saves.unwritten())');
     for (const [key, text] of out) {
-      if (readOnly || waitLate || blocked.has(key)) unwritten.set(key, text);
-      else pending.set(key, text);
+      if (!key.ok) {
+        unwritten.set(key.s, text);
+        if (!badKeySaid.has(key.s)) say(`saves: the cart's key "${key.s}" isn't printable ASCII; not written`);
+        badKeySaid.add(key.s);
+      } else if (into || holding(key.s)) unwritten.set(key.s, text);
+      else pending.set(key.s, text);
     }
   }
 
   function write(key, t) {
+    if (!pending.has(key) || holding(key)) return;
+    if (busy.has(key)) {
+      urgent.add(key);
+      return; // the latest text waits for the put in flight
+    }
     const text = pending.get(key);
     pending.delete(key);
+    urgent.delete(key);
     lastWrite.set(key, t);
-    const id = ++putId;
-    issued.set(key, id);
+    busy.add(key);
     stats.writes++;
     let p;
     try {
-      p = Promise.resolve(store.put(key, text));
+      const r = store.put(key, text);
+      if (!r || typeof r.then !== 'function') {
+        // Written already (a put that returns nothing).
+        busy.delete(key);
+        failSaid = false;
+        return;
+      }
+      p = Promise.resolve(r);
     } catch (e) {
       p = Promise.reject(e);
     }
-    const done = p.then(
-      () => {
-        failSaid = false;
-      },
-      (e) => {
-        stats.failures++;
-        // Retried at the key's next second, unless a newer text was handed out.
-        if (issued.get(key) === id && !pending.has(key)) pending.set(key, text);
-        if (!failSaid) say(`saves: writing "${key}" failed (${errText(e)}); retrying`);
-        failSaid = true;
-      }
-    );
+    let failed = false;
+    const done = p
+      .then(
+        () => {
+          failSaid = false;
+        },
+        (e) => {
+          failed = true;
+          stats.failures++;
+          if (e && e.conflict) {
+            blocked.add(key);
+            unwritten.set(key, pending.get(key) ?? text);
+            pending.delete(key);
+            say(`saves: "${key}" was changed by another page; it is not written from here any more`);
+            return;
+          }
+          // Retried at the key's next second, with its latest text.
+          if (!pending.has(key)) pending.set(key, text);
+          if (!failSaid) say(`saves: writing "${key}" failed (${errText(e)}); retrying`);
+          failSaid = true;
+        }
+      )
+      .then(() => {
+        busy.delete(key);
+        inFlight.delete(done);
+        if (urgent.has(key)) {
+          urgent.delete(key);
+          if (!failed) write(key, now()); // a failure waits for its second
+        }
+      });
     inFlight.add(done);
-    done.then(() => inFlight.delete(done));
   }
 
   function writeDue(t) {
     for (const key of [...pending.keys()]) {
       const last = lastWrite.get(key);
-      if (last === undefined || t - last >= RATE_MS) write(key, t);
+      if (!busy.has(key) && (last === undefined || t - last >= RATE_MS)) write(key, t);
     }
   }
 
@@ -316,12 +455,42 @@
     for (const key of [...pending.keys()]) write(key, t);
   }
 
+  // Every put in flight settled (and those they started), or FLUSH_MAX_MS.
+  async function settle() {
+    const end = now() + FLUSH_MAX_MS;
+    let timer = null;
+    const giveUp = new Promise((r) => {
+      if (typeof g.setTimeout === 'function') timer = g.setTimeout(r, FLUSH_MAX_MS);
+    });
+    while (inFlight.size && now() < end) await Promise.race([Promise.allSettled([...inFlight]), giveUp]);
+    if (timer != null && g.clearTimeout) g.clearTimeout(timer);
+    return inFlight.size === 0 && pending.size === 0;
+  }
+
   function flushNow() {
-    if (!active) return Promise.resolve();
-    m._side08_save_flush();
-    drain();
+    if (!active) return Promise.resolve(true);
+    if (!crashed()) {
+      m._side08_save_flush();
+      drain();
+    }
     writeAll(now());
-    return Promise.allSettled([...inFlight]).then(() => {});
+    return settle();
+  }
+
+  // Whether the running cart has read a save (called cartdata()) since it
+  // started: the core keeps a current key then, which side08_save_flush() shows
+  // when the 256 bytes differ from what it last saw. One byte flipped, the check
+  // run, the byte put back, the check run again (the core sees its bytes as
+  // they were), the outbox emptied. Called with the outbox drained.
+  function cartReadASave() {
+    const at = m._side08_ram() + 0x5e00;
+    const before = m.HEAPU8[at];
+    m.HEAPU8[at] = before ^ 1;
+    const n = m._side08_save_flush();
+    m.HEAPU8[at] = before;
+    if (n) m._side08_save_flush();
+    m._side08_save_clear();
+    return n > 0;
   }
 
   // --- the hooks -------------------------------------------------------------------
@@ -342,54 +511,61 @@
         } catch (e) {
           if (e && e.timedOut) {
             waitLate = true;
-            say(`saves: the page's getAll gave no answer in ${timeout} ms; the cart starts with no saves and nothing is written until it answers and the cart restarts`);
-            answer.then(
-              (saves) => {
-                lateSaves = saves;
-                putInCore(saves);
-                say('saves: the page\'s saves came late; they are read and written from the next reset');
-              },
-              (err) => {
-                readOnly = true;
-                say(`saves: the page's getAll failed late (${errText(err)}); nothing is written`);
-              }
-            );
+            say(`saves: the page's getAll gave no answer in ${timeout} ms; the cart starts with no saves and nothing is written until it answers`);
+            answer.then(late, (err) => goReadOnly(`saves: the page's getAll failed late (${errText(err)}); nothing is written`));
           } else {
-            readOnly = true;
-            say(`saves: the page's getAll failed (${errText(e)}); the cart starts with no saves and nothing is written`);
+            goReadOnly(`saves: the page's getAll failed (${errText(e)}); the cart starts with no saves and nothing is written`);
           }
         }
       } else if (fns) {
         store = memoryStore();
-        readOnly = true;
-        say('saves: window.side08Saves needs getAll() and put(); nothing is written');
+        goReadOnly('saves: window.side08Saves needs getAll() and put(); nothing is written');
       } else {
-        let db = null;
+        const opened = idbOpen();
         try {
-          db = await idbOpen();
-        } catch (e) {
-          store = memoryStore();
-          say(`saves: no storage here (${errText(e)}); saves last until the page closes`);
-        }
-        if (db) {
+          const db = await withTimeout(opened, IDB_TIMEOUT_MS);
+          db.onversionchange = () => {
+            db.close();
+            goReadOnly('saves: IndexedDB was closed for another page (a new version); nothing is written from now');
+          };
           store = idbStore(db);
-          try {
-            putInCore(await store.readAll());
-          } catch (e) {
-            readOnly = true;
-            say(`saves: IndexedDB could not be read (${errText(e)}); the cart starts with no saves and nothing is written`);
+          const saves = await withTimeout(store.readAll(), IDB_TIMEOUT_MS);
+          for (const [k, v] of Object.entries(saves)) store.known.set(k, v);
+          putInCore(saves);
+        } catch (e) {
+          if (e && e.noStorage) {
+            store = memoryStore();
+            say(`saves: no storage here (${errText(e)}); saves last until the page closes`);
+          } else {
+            if (!store) store = memoryStore('indexeddb');
+            opened.then((db) => !store.known && db.close(), () => {}); // an open that answers after its timeout
+            goReadOnly(`saves: IndexedDB could not be read (${errText(e)}); the cart starts with no saves and nothing is written`);
           }
         }
       }
     } catch (e) {
-      readOnly = true; // anything unforeseen: never write over what wasn't read
-      say(`saves: ${errText(e)}; nothing is written`);
+      goReadOnly(`saves: ${errText(e)}; nothing is written`); // anything unforeseen
     } finally {
       if (!store) store = memoryStore();
       m._side08_save_clear();
       m._side08_saves_ready();
       wasPaused = m._side08_is_paused();
       active = true;
+    }
+  }
+
+  // getAll's answer after its timeout.
+  function late(saves) {
+    if (readOnly) return;
+    drain(); // held: waitLate
+    const readOne = unwritten.size > 0 || crashed() || cartReadASave();
+    putInCore(saves);
+    if (!readOne) {
+      waitLate = false;
+      say('saves: the page\'s saves came late, before the cart read any; written from now');
+    } else {
+      lateSaves = saves;
+      say('saves: the page\'s saves came late, after the cart read its own; they are read and written from the next reset');
     }
   }
 
@@ -404,14 +580,22 @@
   }
 
   function hidden() {
+    if (!active) return;
+    if (crashed()) trapped = true;
     flushNow();
   }
 
   function load() {
     if (!active) return;
-    drain(); // what the closing cart left, under the rules it ran with
+    if (trapped || crashed()) {
+      // The closing cart's write may carry memory a trap left half done.
+      drain(true);
+      trapped = false;
+    } else {
+      drain(); // what the closing cart left, under the rules it ran with
+    }
     writeAll(now());
-    if (waitLate && lateSaves) {
+    if (waitLate && lateSaves && !readOnly) {
       // The closing cart's own write went into the core's store: the late saves
       // again, so the cart starting now reads them.
       putInCore(lateSaves);
