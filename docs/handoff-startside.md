@@ -124,11 +124,11 @@ Your points, answered as `docs/plans/widget-feedback.md` plans them. All landed 
   until `resume()`. Tab from the focused game moved focus to the next control, not prevented, and Woodworm kept
   running. Nothing said in `system_messages` in any of them. `frame.html?held=1` (the sandboxed frame) began on ▶
   as well; its sound state can't be read from outside the frame, so the sound checks used a same-origin page.
-- **Not checked, and it matters for a framed widget: ▶ outside the frame.** In `frame.html` the ▶ button is in the
-  host page, and the frame only gets a message, which doesn't carry the click's permission to play sound into the
-  frame. So the sound may stay suspended until the person clicks inside the game. If your ▶ is outside the frame,
-  either put it inside the frame (the `begin` hook then runs within the click), or give the frame
-  `allow="autoplay"` and check it. side-08 will check which works and say so.
+- **▶ inside your frame (your answer, December 4, 2026).** Startside's ▶ is inside the widget's frame and calls
+  `begin()` from that click's handler with nothing awaited before it; your frames carry `allow="autoplay"`. In
+  Chrome you saw the `begin` hook run within the click, before the module existed, and the sound context running
+  at once and a second later. A ▶ outside the frame (as in `frame.html`'s host bar) reaches the frame by a message,
+  which doesn't carry the click; side-08 hasn't checked that case, and Startside doesn't need it.
 - **Dank Tomb: fixed.** It errored a few seconds into the tomb (`field 'qj' (a nil value)`): side-08's Lua answered
   a missing field of any table with the cart's global of that name. Now only `_ENV` falls back to the PICO-8 API, as
   in PICO-8 (z8lua `side-08-next`, with tests). A kept listing replays the walk.

@@ -60,14 +60,11 @@ cart came from and what its licence evidence is.
 
 ## Open work, in the order the lead would take it
 
-1. **Sound in the frame when ▶ is outside it.** In `frame.html` the play button is in the page around the sandboxed
-   frame, and the frame only gets a postMessage, which carries no user activation. So the sound may stay suspended
-   until a click inside the game. Unchecked: the Chrome checks of the sound used a same-origin page, because the
-   sandbox hides the frame's state from outside.
-   - Next: a page-layer change so the frame reports its sound state in its `side08State` message, then a check in
-     Chrome.
-   - The fix is then probably the host's, the frame's `allow="autoplay"` or ▶ inside the frame; tell the widget
-     team which.
+1. **Sound in the frame when ▶ is outside it: optional now.** Startside's ▶ is inside its own frame and calls
+   `begin()` within the click, and its frames carry `allow="autoplay"`; the widget team saw the sound run in Chrome
+   (December 4, 2026). `frame.html`'s ▶ is in the host page, and only a postMessage (no user activation) reaches the
+   frame, so its sound may wait for a click inside. Worth checking only to make `frame.html` right for other hosts:
+   report the frame's sound state in `side08State`, and try `allow="autoplay"`.
 2. **Firefox and Safari.** The same checks as in the widget handoff's "Browser checks". Only Chrome can be driven
    here; ask the user for the others.
 3. **Getting the code to the widget team.** That needs a remote and the user's yes to push.
