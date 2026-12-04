@@ -57,6 +57,7 @@ class Vm {
     string _cartParam;
 
     vector<string> _cartList;
+    bool _pauseMenuExits;
 
     bool loadCart(Cart* cart);
     void vm_reload(int destaddr, int sourceaddr, int len, Cart* cart);
@@ -112,6 +113,7 @@ class Vm {
     string CurrentCartFilename();
 
     void togglePauseMenu();
+    void SetPauseMenuExits(bool show);
     bool IsPaused();
 
     std::string getSerializedCartData();

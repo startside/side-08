@@ -223,8 +223,20 @@ __f08_menu_items = {
 
 __f08_menu_selected = 0
 
+--the exits lead to fake-08's own carts, a host may hide them
+function __f08_show_exit_items(show)
+    __f08_menu_items[7] = show and {"exit to menu", __loaddefaultcart} or {nil, nil}
+    __f08_menu_items[8] = show and {"exit to settings", __loadsettingscart} or {nil, nil}
+    __f08_menu_selected = 0
+end
+
 function __f08_menu_update()
-    if btnp(3) and __f08_menu_selected < #__f08_menu_items then
+    local lastitem = 0
+    for i=0, 8, 1 do
+        if __f08_menu_items[i][1] then lastitem = i end
+    end
+
+    if btnp(3) and __f08_menu_selected < lastitem then
         repeat
             __f08_menu_selected = __f08_menu_selected + 1
         until __f08_menu_items[__f08_menu_selected][1] ~= nil

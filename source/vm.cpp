@@ -256,6 +256,7 @@ Vm::Vm(
     _memory = memory;
 
     _pauseMenu = false;
+    _pauseMenuExits = true;
     _clearInputOnResume = false;
     memset(_drawStateCopy, 0, sizeof(drawState_t));
     
@@ -399,9 +400,23 @@ bool Vm::loadCart(Cart* cart) {
         }
     }
 
+    lua_getglobal(_luaState, "__f08_show_exit_items");
+    lua_pushboolean(_luaState, _pauseMenuExits);
+    if (lua_pcall(_luaState, 1, 0, 0) != LUA_OK) {
+        Logger_Write("Error: %s\n", lua_tostring(_luaState, -1));
+        lua_pop(_luaState, 1);
+    }
+
     //move this to cart glue code?
+    //the menu lives outside the cart's sandbox, where ExecuteLua runs
     if (_cartBreadcrumb.length() > 0) {
-        ExecuteLua("__addbreadcrumb(\"" + _cartBreadcrumb +"\", \"" + _prevCartKey +"\")", "");
+        lua_getglobal(_luaState, "__addbreadcrumb");
+        lua_pushstring(_luaState, _cartBreadcrumb.c_str());
+        lua_pushstring(_luaState, _prevCartKey.c_str());
+        if (lua_pcall(_luaState, 2, 0, 0) != LUA_OK) {
+            Logger_Write("Error: %s\n", lua_tostring(_luaState, -1));
+            lua_pop(_luaState, 1);
+        }
     }
 
     // Only clear error if we successfully loaded a non-default cart
@@ -553,6 +568,11 @@ void Vm::togglePauseMenu(){
         _audio->setPaused(false);
     }
     
+}
+
+//"exit to menu" and "exit to settings", shown from the next cart loaded
+void Vm::SetPauseMenuExits(bool show){
+    _pauseMenuExits = show;
 }
 
 bool Vm::IsPaused(){
