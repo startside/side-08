@@ -1295,6 +1295,51 @@ scenario('suspend() before the first step: the first step waits for resume(); he
   check(h.calls.filter((c) => c === 'suspend' || c === 'resume').join() === 'suspend,resume' && Math.abs(p2.rt.steps - 60) <= 1, `begin() while suspended calls the suspend hook, resume() the resume hook (${h.calls.filter((c) => c === 'suspend' || c === 'resume').join()}); ${p2.rt.steps} steps`);
 });
 
+scenario('held: the begin hook, once, synchronously inside the first begin(), before the factory; not when not held, nor by a later begin()', async (check) => {
+  const order = [];
+  let inside = false; // within the page's begin() call
+  const factory = (o) => (order.push('factory'), createSide08(o));
+  const hooks = { begin: [(rt, ...rest) => order.push(`begin:${inside ? 'inside' : 'outside'}:${rt.module === null ? 'no module' : 'module'}:${rest.length}`)] };
+  const page = makePage({ module: { side08Start: 'held' }, hooks, globals: { createSide08: factory } });
+  await later();
+  page.run(0.2);
+  page.rt.suspend();
+  page.rt.resume(); // while held: no hook, the begin hook not either
+  check(order.length === 0, `held: not called before begin() (${order.join()})`);
+  inside = true;
+  const r = page.rt.begin(cart('seedtest.p8'));
+  inside = false;
+  check(order.join() === 'begin:inside:no module:0,factory', `the first begin(): the hook inside the call, the module not made, then the factory (${order.join()})`);
+  await r;
+  page.run(0.5);
+  check((await page.rt.begin(cart('inputtest.p8'))) === true && order.filter((x) => x.startsWith('begin')).length === 1, `a second begin() (a load()): not called again (${order.join()})`);
+  // not held: never called, even by begin() (a load())
+  const a = [];
+  const auto = makePage({ module: { side08Cart: cart('seedtest.p8') }, hooks: { begin: [() => a.push('begin')] } });
+  await auto.rt.ready;
+  auto.run(0.5);
+  check((await auto.rt.begin(cart('inputtest.p8'))) === true && a.length === 0, `not held: never called (${a.length})`);
+  // a suspend() made while held: the begin hook, then the suspend hook; resume() pairs it
+  const h = countingHooks();
+  h.hooks.begin = [() => h.calls.push('begin')];
+  const p2 = makePage({ hooks: h.hooks, module: { side08Start: 'held' } });
+  p2.rt.suspend();
+  p2.rt.begin(cart('seedtest.p8'));
+  check(h.calls.join() === 'begin,suspend', `suspended while held: begin, then suspend, both within begin() (${h.calls.join()})`);
+  await p2.rt.ready;
+  p2.run(1);
+  check(p2.rt.steps === 0, 'no step while suspended');
+  p2.rt.resume();
+  p2.run(1);
+  const pair = h.calls.filter((c) => c === 'begin' || c === 'suspend' || c === 'resume').join();
+  check(pair === 'begin,suspend,resume' && Math.abs(p2.rt.steps - 60) <= 1, `suspend and resume hooks still in pairs (${pair}); ${p2.rt.steps} steps`);
+  // a begin hook that throws: said on the console, the start goes on
+  await quiet(async () => {
+    const p3 = makePage({ hooks: { begin: [() => { throw new Error('a hook fails'); }] }, module: { side08Start: 'held' } });
+    check((await p3.rt.begin(cart('seedtest.p8'))) === p3.rt, 'a begin hook that throws does not stop the start');
+  });
+});
+
 scenario('newest wins: two overlapping load()s, only the newer loads; the older resolves false', async (check) => {
   const f = heldFetch();
   const { hooks, count } = countingHooks();

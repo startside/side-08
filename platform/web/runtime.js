@@ -133,8 +133,18 @@
 //
 // --- Hooks (for audio.js, saves.js: they add their own file, no edit here) ----
 //   window.side08Hooks = { beforeFirstStep: [], afterStep: [], hidden: [], sound: [], load: [],
-//                          suspend: [], resume: [] }
+//                          suspend: [], resume: [], begin: [] }
 //   made by whichever script runs first; push functions into the arrays:
+//     begin(rt)              held only: once, synchronously inside the first
+//                            side08Runtime.begin(cart), before side08.js's
+//                            factory is called (rt.module still null, and
+//                            the module may yet fail to be made), so a hook
+//                            acts within the page's own call: the user
+//                            gesture (a click on ▶) that called begin().
+//                            (audio.js: make or resume its AudioContext
+//                            then.) Not called when not held, nor by a
+//                            later begin() (a load()). Comes before the
+//                            suspend hook of a suspend() made while held.
 //     beforeFirstStep(rt)    once, after the first cart loaded (or failed to),
 //                            before the first step; may return a promise: all
 //                            are awaited (saves.js: the saves before the cart's
@@ -279,7 +289,7 @@
   const errText = (e) => String(e && e.message ? e.message : e);
 
   const hooks = (g.side08Hooks = g.side08Hooks || {});
-  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume']) if (!Array.isArray(hooks[k])) hooks[k] = [];
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume', 'begin']) if (!Array.isArray(hooks[k])) hooks[k] = [];
 
   // A wasm trap, from any realm (the module may come from another).
   const isTrap = (e) =>
@@ -1005,11 +1015,13 @@
   }
 
   // Held: the first begin(cart) starts everything; later ones are load()s.
+  // The begin hooks first, within the caller's own gesture, before the factory.
   let begun = !held;
   let settleReady = null;
   function begin(cart) {
     if (begun) return load(cart);
     begun = true;
+    callHooks('begin');
     boot(() => cart).then(settleReady.resolve, settleReady.reject);
     return rt.ready;
   }
