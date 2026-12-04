@@ -491,6 +491,46 @@ TEST_CASE("Nested shorthand IF and WHILE on one line") {
             "if(false) s=s..'a' else if(false) s=s..'b'\n"
             "s=s..'c'"), "c");
     }
+    //the else part ends at the end of its line too, whatever ate the EOL in it
+    SUBCASE("short if in a short if's else, outer condition true") {
+        CHECK_EQ(trace(
+            "if(true) s=s..'a' else if(true) s=s..'b'\n"
+            "s=s..'c'"), "ac");
+        CHECK_EQ(trace(
+            "res=0 if(1==1) res=1 else if(1==1) res=2\n"
+            "res=res+10\n"
+            "s=s..res"), "11");
+    }
+    SUBCASE("short if in a short if's else, outer condition false") {
+        CHECK_EQ(trace(
+            "if(false) s=s..'a' else if(true) s=s..'b'\n"
+            "s=s..'c'"), "bc");
+    }
+    SUBCASE("short print in a short if's else") {
+        CHECK_EQ(trace(
+            "if(true) s=s..'a' else ?'x'\n"
+            "s=s..'c'"), "ac");
+        CHECK_EQ(trace(
+            "if(false) s=s..'a' else ?'x'\n"
+            "s=s..'c'"), "pc");
+    }
+    SUBCASE("menu selection: a short if, else a short if, then more lines") {
+        CHECK_EQ(trace(
+            "function f(up,down) local sel=5\n"
+            "if(up) sel-=1 else if(down) sel+=1\n"
+            "s=s..sel..','\n"
+            "end\n"
+            "f(true,false) f(false,true) f(false,false)"), "4,6,5,");
+    }
+    SUBCASE("a short if's else, returning on the next line") {
+        luaL_dostring(L, "s=''");
+        CHECK(luaL_dostring(L,
+            "local res=0 if(1==1) res=1 else if(1==1) res=2\n"
+            "res=res+10\n"
+            "return res") == LUA_OK);
+        CHECK_EQ(lua_tointeger(L, -1), 11);
+        lua_pop(L, 1);
+    }
     SUBCASE("nested parentheses in the condition") {
         CHECK_EQ(trace(
             "local a,b=false,true\n"
