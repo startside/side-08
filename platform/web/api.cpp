@@ -330,6 +330,12 @@ int side08_step(void) {
         }
     }
 
+    // A step that failed may have left the cart data as no save should be
+    // (a refused cartdata() zeroes it, and the failing tick ends the step
+    // before the core changes cart): no check for it, the key is forgotten.
+    if (!_vm->GetBiosError().empty()) {
+        webhost_save_forget_current_key();
+    }
     webhost_save_check(serializeCartData);
     return ret ? 1 : 2;
 }

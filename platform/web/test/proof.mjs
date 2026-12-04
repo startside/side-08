@@ -450,6 +450,29 @@ paused`,
     ],
   },
   {
+    name: 'menuerr.p8: a step that fails writes no save of its own',
+    script: `init
+load test/carts/menuerr.p8
+step 3
+set_paused 1
+step 2
+buttons 0x8
+step 1
+buttons 0
+step 2
+buttons 0x10
+step 1
+outbox
+buttons 0
+step 1
+start_screen`,
+    checks: (l) => [
+      [values(l, 'step').at(-2) === '2', 'the menu item\'s callback fails: the step returns 2'],
+      [value(l, 'outbox') === '0', 'no save from our check in that step (the cart data may be half done)'],
+      [value(l, 'start_screen') === '1', 'the start screen loads on the next step'],
+    ],
+  },
+  {
     name: 'frame_drawn and cart_fps, at 30 and 60 fps',
     script: `init
 load test/carts/inputtest.p8

@@ -288,7 +288,9 @@ SIDE08_API void side08_saves_ready(void);
 // The outbox: the saves to write. After every step, when the 256 bytes of the
 // current key (0x5e00-0x5eff) differ from what was last read or written for it,
 // the core's text for them goes in (dset() only writes memory: no waiting for
-// the cart to close). The core's own writes go in too (when a cart closes,
+// the cart to close), except after a step in which the cart failed: the bytes
+// may be half done (a refused cartdata() zeroes them), so that step checks
+// nothing and the key is forgotten. The core's own writes go in too (when a cart closes,
 // changes its key or another cart loads), unless the bytes are unchanged. One
 // entry per key, its latest text; the order is that in which keys were first
 // written since the last clear. The page drains it when it likes (rate
