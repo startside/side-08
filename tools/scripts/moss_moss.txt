@@ -1,6 +1,7 @@
 # Moss Moss (30 fps): the first room, moss on its floor, the pause menu.
 # The cart lives outside the repo (carts:moss_moss.p8.png).
-#: Start the cart and wait four seconds, pressing nothing: a round room of pink bricks with two square windows, the green moss prince standing on its floor, "[C] JUMP [X] DASH" and "COLORBLIND OPTION IN PAUSE MENU".
+#! The room flashes its outline every few seconds and stars twinkle at random: those differ with time even where the players agree.
+#: Start the cart and wait two seconds, pressing nothing: a round room of pink bricks with two square windows, the green moss prince standing on its floor, "[C] JUMP [X] DASH" and "COLORBLIND OPTION IN PAUSE MENU".
 at 120
 moment title
 #: Hold right until the prince stops against the right wall (two seconds is plenty), then let go and wait a second: moss grows on the floor where the prince walked.

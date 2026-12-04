@@ -1,6 +1,6 @@
 # side-08 step listing
 # cart carts:moss_moss.p8.png sha256 aebe286c7fec8d19
-# script tools/scripts/moss_moss.txt sha256 f271d285d5f6efc3
+# script tools/scripts/moss_moss.txt sha256 bbc53369552f18f9
 # seed 0x00010000
 step 1 fps 30
 step 2 fc 2 frame 1 hash e3fedc9d held -
