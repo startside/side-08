@@ -1,11 +1,13 @@
 # side-08's web platform: the core (source/) and its libraries (libs/) built
 #   - for the browser with Emscripten: dist/side08.js + dist/side08.wasm, and
 #     dist/side08.single.js (the wasm inside, for a frame that can't fetch);
+#   - for Node, for the proof only: dist/side08.node.js + dist/side08.node.wasm;
 #   - natively, with the same C API (api.cpp), as dist/side08-native, to compare.
 #
-#   make            all three
-#   make wasm       dist/side08.js + dist/side08.wasm
-#   make single     dist/side08.single.js
+#   make            all four
+#   make wasm       dist/side08.js + dist/side08.wasm          (page: web, worker)
+#   make single     dist/side08.single.js, the wasm in base64  (page: web, worker)
+#   make node       dist/side08.node.js + dist/side08.node.wasm (the proof's)
 #   make native     dist/side08-native
 #   make proof      builds, then runs platform/web/test/proof.mjs
 #
@@ -40,15 +42,17 @@ INCLUDES := -I$(ROOT)/source -I$(ROOT)/libs/z8lua -I$(ROOT)/libs/lodepng \
 # Emscripten's doesn't. Forced in here, as source/ is not ours to change.
 COMMON := -include cstdlib -O2 -std=c++17 -fno-rtti -Wno-deprecated -ffp-contract=off -MMD -MP $(INCLUDES)
 
-NATIVE_FLAGS := $(COMMON) -fexceptions
+# -fsigned-char: char is signed in wasm, unsigned on arm64; natively as in wasm.
+NATIVE_FLAGS := $(COMMON) -fexceptions -fsigned-char
 WASM_FLAGS   := $(COMMON) -fwasm-exceptions
 
+# The C API is exported by EMSCRIPTEN_KEEPALIVE (api.h), nothing listed here.
 WASM_LDFLAGS := -fwasm-exceptions -O2 \
     -sMODULARIZE=1 -sEXPORT_NAME=createSide08 \
-    -sENVIRONMENT=web,worker,node \
     -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB \
-    -sEXPORTED_FUNCTIONS=_side08_init,_side08_alloc,_side08_free,_side08_load_cart,_side08_set_seed,_side08_clear_seed,_side08_set_buttons,_side08_step,_side08_reset,_side08_frame_count,_side08_frame_rgba,_side08_frame_indexed,_side08_palette_rgba,_side08_frame_hash \
     -sEXPORTED_RUNTIME_METHODS=HEAPU8
+PAGE_LDFLAGS := $(WASM_LDFLAGS) -sENVIRONMENT=web,worker
+NODE_LDFLAGS := $(WASM_LDFLAGS) -sENVIRONMENT=node
 
 obj = $(patsubst $(ROOT)/%,$(BUILD)/$(1)/%.o,$(2))
 
@@ -56,12 +60,13 @@ NATIVE_OBJS := $(call obj,native,$(SRCS))
 WASM_OBJS   := $(call obj,wasm,$(SRCS))
 DRIVER_OBJ  := $(call obj,native,$(WEB)/test/native.cpp)
 
-.PHONY: all wasm single native proof clean
+.PHONY: all wasm single node native proof clean
 
-all: wasm single native
+all: wasm single node native
 
 wasm: $(DIST)/side08.js
 single: $(DIST)/side08.single.js
+node: $(DIST)/side08.node.js
 native: $(DIST)/side08-native
 
 $(BUILD)/native/%.o: $(ROOT)/%
@@ -78,11 +83,16 @@ $(DIST)/side08-native: $(NATIVE_OBJS) $(DRIVER_OBJ)
 
 $(DIST)/side08.js: $(WASM_OBJS)
 	@mkdir -p $(DIST)
-	$(EMCXX) $(WASM_LDFLAGS) -o $@ $^
+	$(EMCXX) $(PAGE_LDFLAGS) -o $@ $^
 
+# Base64, not the default raw UTF-8 bytes: survives a srcdoc or a wrong charset.
 $(DIST)/side08.single.js: $(WASM_OBJS)
 	@mkdir -p $(DIST)
-	$(EMCXX) $(WASM_LDFLAGS) -sSINGLE_FILE=1 -o $@ $^
+	$(EMCXX) $(PAGE_LDFLAGS) -sSINGLE_FILE=1 -sSINGLE_FILE_BINARY_ENCODE=0 -o $@ $^
+
+$(DIST)/side08.node.js: $(WASM_OBJS)
+	@mkdir -p $(DIST)
+	$(EMCXX) $(NODE_LDFLAGS) -o $@ $^
 
 proof: all
 	node $(WEB)/test/proof.mjs
