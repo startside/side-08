@@ -34,8 +34,13 @@ const isKept = (p) => existsSync(p) && readFileSync(p, 'utf8').startsWith(MAGIC)
 // The header's fields: cart, cartSha, script, scriptSha, seed, steps.
 export function readHeader(lines, file) {
   const get = (key) => lines.find((l) => l.startsWith(`# ${key} `))?.slice(key.length + 3).split(' ');
-  const cart = get('cart');
-  const script = get('script');
+  // A file's name may hold spaces ("carts:Prism Planet.p8.png"): the name is all before " sha256 ".
+  const named = (key) => {
+    const m = /^(.+) (sha256) (\S+)$/.exec(lines.find((l) => l.startsWith(`# ${key} `))?.slice(key.length + 3) ?? '');
+    return m ? [m[1], m[2], m[3]] : undefined;
+  };
+  const cart = named('cart');
+  const script = named('script');
   const seed = get('seed');
   if (lines[0] !== MAGIC || !cart || !script || !seed) throw new Error(`${file}: not a kept listing (no cart, script or seed line)`);
   return {
