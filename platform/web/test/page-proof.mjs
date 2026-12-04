@@ -994,6 +994,39 @@ scenario('traps: in a hook, in load(): crashed; while crashed no call into the m
   });
 });
 
+scenario('load hook info.afterTrap: true for load() and pico8Reset() after a trap, false otherwise', async (check) => {
+  const seen = [];
+  await quiet(async () => {
+    const page = await startPage({ cart: cart('errortest.p8'), hooks: { load: [(rt, why, info) => seen.push(`${why}:${info.afterTrap}:${rt.crashed}`)] } });
+    const m = page.m;
+    const real = m._side08_step;
+    const trap = () => {
+      m._side08_step = () => {
+        throw new WebAssembly.RuntimeError('unreachable');
+      };
+      page.run(0.1);
+      m._side08_step = real;
+    };
+    page.run(0.3);
+    page.context.Module.pico8Reset(); // reset, no trap
+    page.run(0.2);
+    trap();
+    page.context.Module.pico8Reset(); // reset after a trap
+    page.run(0.2);
+    trap();
+    await page.rt.load(cart('errortest.p8')); // load() after a trap
+    page.run(0.2);
+    await page.rt.load(cart('errortest.p8')); // load(), no trap
+    page.run(0.2);
+    page.context.pico8_gpio[0] = 1; // the cart errors: the core changes carts in a step
+    page.run(0.3);
+  });
+  check(
+    seen.join(' ') === 'load:false:false reset:false:false reset:true:false load:true:false load:false:false cart:false:false',
+    `load hooks (reason:afterTrap:rt.crashed): ${seen.join(' ')}`,
+  );
+});
+
 // --- run ---------------------------------------------------------------------------
 
 let failed = 0;

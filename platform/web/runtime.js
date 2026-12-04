@@ -128,11 +128,17 @@
 //                            before the first step (a canvas below the fold)
 //                            and again for a new Module.canvas out of view.
 //     sound(rt, volume)      pico8ToggleSound(): the new pico8_state.sound_volume.
-//     load(rt, reason)       a cart (re)started: 'load' (the first cart or
+//     load(rt, reason, info) a cart (re)started: 'load' (the first cart or
 //                            load()), 'reset' (pico8Reset()), 'cart' (the core
 //                            restarted or changed carts within a step: a cart's
 //                            reset, the pause menu's "reset cart", an error or
 //                            shutdown sending it to its start screen).
+//                            info.afterTrap: true when this load or reset
+//                            restarted a crashed runtime (rt.crashed was true
+//                            just before; it is false by now): the closing
+//                            cart's own save write, made from memory a trap may
+//                            have half-written, may be in the outbox then.
+//                            false otherwise, and always for 'cart'.
 //   Except beforeFirstStep, hooks pushed later are called too (the arrays are
 //   read at each call). A hook that throws is reported on the console; the
 //   loop goes on.
@@ -292,13 +298,14 @@
       throw e;
     }
     if (r) {
+      const afterTrap = crashed;
       cartLoaded = true;
       crashed = false;
       lastHeld = -1; // given again to the restarted module
       lastMouse = '';
       syncState();
       dirty = true;
-      callHooks('load', 'load');
+      callHooks('load', 'load', { afterTrap });
     }
     return r;
   }
@@ -462,7 +469,7 @@
     pullGpio();
     syncState();
     // The core (re)started a cart within the step: its frame count is back at 0.
-    if (r > 0 && before > 0 && m._side08_frame_count() === 0) callHooks('load', 'cart');
+    if (r > 0 && before > 0 && m._side08_frame_count() === 0) callHooks('load', 'cart', { afterTrap: false });
     callHooks('afterStep', r, info);
     return r;
   }
@@ -514,6 +521,7 @@
   // --- the page API ---
   function pico8Reset() {
     if (!m || !cartLoaded) return;
+    const afterTrap = crashed;
     try {
       call(() => m._side08_reset());
       crashed = false;
@@ -525,7 +533,7 @@
       return;
     }
     dirty = true;
-    callHooks('load', 'reset');
+    callHooks('load', 'reset', { afterTrap });
   }
   function pico8SetPaused(p) {
     if (!m || crashed) return;
