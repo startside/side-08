@@ -81,6 +81,41 @@ The headers of `runtime.js`, `saves.js` and `audio.js` hold the full API. The wi
 - **Not Lexaloffle's names:** `side08Saves.getAll/put` and `side08SavesOverMessages` are ours (an open choice in
   the plan).
 
+## The widget team's first feedback: what changed (draft, December 4, 2026)
+
+Your seven points, answered as `docs/plans/widget-feedback.md` plans them. **Landed on `main`:** the runtime
+(`runtime.js`, `frame.html`). **Proved, not landed yet:** the sound and saves (`audio.js`, `saves.js`), in review.
+**Not yet:** the browser checks in Chrome, Firefox and Safari. The full description of each call is in the header of
+`runtime.js`.
+
+| # | You asked | What side-08 now does | What you can remove |
+| --- | --- | --- | --- |
+| 1 | The host decides when the player starts | `Module.side08Start = 'held'` (set before `runtime.js` runs): the globals, `side08Runtime` and the page API, and nothing else. No wasm compiled or run, no listener, no animation frame, until `side08Runtime.begin(cart)`, which returns `ready`. Once begun, `begin(cart)` is a `load(cart)`. `Module.side08Cart` and `_cartdat` are ignored when held. | `startside-setup.js` |
+| 2 | A real stop | `side08Runtime.suspend()` / `resume()`: no animation frame, no step, no drawing; the cart's state kept, not paused, no menu drawn; held buttons released. `pico8_state.side08_suspended` is 1. On resume the time away is dropped, not caught up. Hooks `suspend(rt)` / `resume(rt)`, in pairs. A suspend made while held reaches the hooks at `begin()`. Sound (in review): our `AudioContext` suspended and resumed, nothing pulled while suspended, the sound's own frame loop stopped; a resume the browser refuses is said in `system_messages`, and the sound comes back at the next gesture. Saves (in review): every waiting save written at suspend. | Your own pause-behind-the-cover logic |
+| 3 | Cancel a pending start | The newest `load()`/`begin()` wins. An older call loads nothing and resolves `false`, and a first cart still downloading is aborted at once. `load(cart, { signal })` takes an `AbortSignal`: aborted before the bytes load, it rejects with an `AbortError`. To eject, call `suspend()` and hide the canvas: there is no unload. | Your guard against a stale `ready` |
+| 4 | Carts as base64 | `{ base64: '…' }` is a cart wherever one is taken: `Module.side08Cart`, `begin()`, `load()`. A plain string is still a URL. `frame.html` inlines its cart this way. | Your own base64 decoding |
+| 5 | What the host's storage must guarantee | `saves.js`'s header (in review): `getAll()` returns every key any `put()` wrote, from every copy of the widget. Keep one record per key and list the saves by reading the records, never through a shared list of keys that each copy reads, changes and writes back (two copies lose a key). The last `put()` wins, a whole text at a time. | Your shared key list, if you have one |
+| 6 | Tab | Tab and Shift+Tab are never taken, in any mode: never typed into a cart, never default-prevented. Escape is left alone too. | Your Tab filter (keep it if you like: harmless) |
+| 7 | The stale branch pointer | Fixed above ("Start from Startside's `main`"). | — |
+| 8 | `ready` rejects when the wasm fails | `ready` (and `begin()`) rejects with the error: no `side08.js`, the wasm fails, init fails. A cart that isn't a cart, or a URL that can't be read, still resolves and is said in `system_messages`. The rejection is never unhandled, so a page that doesn't read `ready` gets no console error. | Your `module: null` check |
+
+**Also changed:**
+- The start screen (shown when no cart runs: a cart that didn't load, an error, `extcmd("shutdown")`) now says
+  side-08 ("based on fake-08"). Its layout is fake-08's. **To read why it is shown:**
+  `pico8_state.side08_start_screen` (0 no cart loaded, 1 an error, 2 a shutdown) and `pico8_state.side08_error`,
+  which keeps the error's text until the next load or reset, even after the screen stops showing it.
+- `menuitem()` takes PICO-8's button mask in the index's high byte (Prism Planet's "MUTE MUSIC" shows), and a label
+  without a callback keeps the callback.
+
+**Still to come, and how it affects you:**
+- **The ▶ click and the sound.** Today the sound's context is made when `begin()`'s first hook arrives, after the
+  wasm compiled, not within the click. Chrome accepts that. Safari may keep the sound suspended until the next tap.
+  A signal from `begin()` itself is next on side-08's side, so the context is made within the click.
+- **Browser checks:** held until ▶, no animation frames behind a cover, resume with sound, eject during a pending
+  start, Tab leaving Woodworm. Chrome first, then Firefox and Safari.
+- **Dank Tomb:** it errors when pressing up after the start. We need `pico8_state.side08_error` from that moment and
+  the cart file you play (side-08 never fetches from the BBS) to reproduce it.
+
 ## What was proved
 
 The proofs are commands on `main`:
