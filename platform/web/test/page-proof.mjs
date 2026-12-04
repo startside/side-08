@@ -23,7 +23,11 @@ const root = path.resolve(web, '../..');
 const createSide08 = require(path.join(web, 'dist', 'side08.node.js'));
 const runtimeSrc = readFileSync(path.join(web, 'runtime.js'), 'utf8');
 const cart = (name) => new Uint8Array(readFileSync(path.join(root, 'test/carts', name)));
-const WOODWORM = path.join(os.homedir(), 'Downloads/woodworm.p8.png');
+// Woodworm is not ours: not in the repo. $WOODWORM (the Makefile passes its
+// own), else the Makefile's default.
+const WOODWORM = process.env.WOODWORM || path.join(os.homedir(), 'Dev/side-08-carts/woodworm.p8.png');
+const NO_WOODWORM = `Woodworm NOT FOUND at ${WOODWORM}: its cases did not run (set WOODWORM to the cart's path)`;
+if (!existsSync(WOODWORM)) console.log(NO_WOODWORM);
 
 // --- the fake page -----------------------------------------------------------
 
@@ -1604,6 +1608,6 @@ for (const s of scenarios) {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${s.name}`);
   for (const l of lines) console.log(l);
 }
-if (!existsSync(WOODWORM)) console.log(`(skipped: ${WOODWORM} not found)`);
+if (!existsSync(WOODWORM)) console.log(NO_WOODWORM);
 console.log(`\n${scenarios.length - failed}/${scenarios.length} scenarios passed`);
 process.exit(failed ? 1 : 0);

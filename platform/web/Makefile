@@ -131,7 +131,7 @@ $(DIST)/%.html: $(WEB)/%.html
 	cp $< $@
 
 page-proof: node
-	node $(WEB)/test/page-proof.mjs
+	WOODWORM="$(WOODWORM)" node $(WEB)/test/page-proof.mjs
 
 audio-proof: node
 	node $(WEB)/test/audio-proof.mjs
@@ -142,7 +142,7 @@ $(DIST)/saves.js: $(WEB)/saves.js
 	cp $< $@
 
 saves-proof: node page
-	node $(WEB)/test/saves-proof.mjs
+	WOODWORM="$(WOODWORM)" node $(WEB)/test/saves-proof.mjs
 
 clean:
 	rm -rf $(BUILD) $(DIST)
