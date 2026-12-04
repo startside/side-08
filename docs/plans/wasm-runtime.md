@@ -124,7 +124,8 @@ Each one ends on something that can be shown.
      (`__resetcart`, `picoluaapi.cpp`) reload by file name, and a cart loaded from memory has none. One function for
      both, which queues the bytes the cart came from when there is no name.
    - **The pause menu's "exit to menu" and "exit to settings"** lead to fake-08's own screens, which a page has no
-     use for: hidden when the host has no cart list, a third core change, the smallest.
+     use for: hidden when the host asks (`Vm::SetPauseMenuExits(false)`; every other host keeps them), a third core
+     change, the smallest.
 
    Core changes are candidates for upstream. **Proof:** Woodworm starts and plays in `shell.html` from `_cartdat` and
    from its `.p8.png`, the shell's own buttons included (pause on a paused cart, reset twice) and the pause menu's

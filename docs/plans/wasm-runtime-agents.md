@@ -75,8 +75,9 @@ Each agent has a worktree of its own (`~/Dev/side-08-<name>`, a branch `<name>` 
 `git submodule update --init` for z8lua and its own build). It commits on its branch: that is how its work is handed
 over and read.
 
-B makes three commits, one a change, each able to stand alone: they are the candidates for fake-08, proposed only
-with the user's yes.
+B made four commits, one a change, each able to stand alone (the three changes, and the `<cstdlib>` include that
+Emscripten needed): they are the candidates for fake-08, proposed only with the user's yes. The menu commit also
+fixes breadcrumbs, which never showed upstream, because its test needs them.
 
 ## How work lands
 
