@@ -15,6 +15,7 @@ how it is proved, and who builds it. Nothing here is built yet. Work lands as `A
 | 5 | What the host's storage must guarantee | Not said | A paragraph in `saves.js`'s header |
 | 6 | Tab never goes to a cart | In devkit mode Tab is typed into the cart and kept from the page | Tab is never taken: it always moves the focus |
 | 7 | A stale pointer in the handoff | "start from branch `camille-405-pico8`", already merged | Fixed in the handoff |
+| 8 | `ready` rejects when the wasm fails to start (second round) | `ready` never rejects: it resolves with `module: null` | It rejects with the error |
 
 All of it is in the page layer (`platform/web/`: `runtime.js`, `audio.js`, `saves.js`, `frame.html`). The core and
 `api.h` don't change.
@@ -44,10 +45,10 @@ When held:
 `load()` called before `begin()` in held mode is an error that says to call `begin()`. Audio and saves need no
 change: they already wait for the first gesture and for `beforeFirstStep`.
 
-**Open choice.** Whether a held runtime may compile the wasm ahead of time (`WebAssembly.compile`, no instance)
-so that ▶ starts faster. The widget asked for "no wasm runs"; compiling isn't running, but it uses the CPU on the
-first screen. We start without it and measure `begin()`'s time on a phone-class device; we add
-`Module.side08Precompile = true` only if it is slow.
+**No ahead-of-time compile** (decided with the widget team, December 4, 2026). A held runtime compiles nothing
+before `begin()`. We measure ▶ on a phone first. If a compile ahead of time is ever added, it is the host's choice
+and off by default: a page may hold several widgets, each with a cover, and the widget promises that no wasm runs
+before ▶.
 
 ## 2. Suspend and resume
 
@@ -122,6 +123,19 @@ from `stat(31)` doesn't get it on side-08: listed under the handoff's known diff
 No key filter for the host for now: Tab was the only key they needed, and a page can already stop a key in the
 capture phase before `runtime.js` sees it. We add one if a second case comes.
 
+## 8. `ready` rejects when the player can't start
+
+Asked in the widget team's second round: their widget showed a blank screen because `ready` resolved with
+`module: null` when the wasm failed to start.
+
+**Today.** `ready` never rejects. When the module can't be made (no `side08.js`, the wasm doesn't compile or
+instantiate, `side08_init()` fails), `start()` says so in `system_messages` and resolves with `rt`.
+
+**Change.** `ready` (and `begin()`, which returns it) rejects with that error. Everything else keeps resolving: a
+first cart that isn't a cart, or a URL that can't be read, is still said in `system_messages` and the runtime runs
+with no cart, ready for `load()`; a `beforeFirstStep` hook that fails still doesn't block. The header's description
+of `ready` changes to match.
+
 ## 7. The handoff
 
 The handoff's "Not done" list says to start from `camille-405-pico8`; that branch is merged. The line becomes "Start
@@ -133,7 +147,7 @@ from Startside's `main` (WIDGET-142's widget, merged)". Done by the lead, now.
 
 | Agent | Points | Owns | Its proof |
 | --- | --- | --- | --- |
-| **J runtime** | 1, 2 (the loop), 3, 4, 6 | `runtime.js`, `frame.html`, `test/page-proof.mjs` | `make -C platform/web page-proof` with new cases. Held: no module made, no hook called, no frame requested until `begin()`; then the cart runs. Suspend: no frame requested and no step while suspended; resume drops the time away. Two overlapping `load()`s: only the newer cart runs, the older resolves `false`; an aborted one rejects and loads nothing. `{base64}` loads the same cart as its bytes (same frame hash). Tab in devkit mode: not typed, default not prevented; other keys as before. Today's cases all pass unchanged (`'auto'` is today's behaviour). |
+| **J runtime** | 1, 2 (the loop), 3, 4, 6, 8 | `runtime.js`, `frame.html`, `test/page-proof.mjs` | `make -C platform/web page-proof` with new cases. Held: no module made, no hook called, no frame requested until `begin()`; then the cart runs. Suspend: no frame requested and no step while suspended; resume drops the time away. Two overlapping `load()`s: only the newer cart runs, the older resolves `false`; an aborted one rejects and loads nothing. `{base64}` loads the same cart as its bytes (same frame hash). Tab in devkit mode: not typed, default not prevented; other keys as before. A factory that throws, or an init that fails: `ready` (and `begin()`) rejects with the error; a first cart that isn't a cart still resolves. Today's cases all pass unchanged (`'auto'` is today's behaviour). |
 | **K sound and saves** | 2 (the hooks), 5 | `audio.js`, `saves.js`, their proofs | After J (the two new hooks). `make -C platform/web audio-proof`: `suspend` suspends the context, `resume` resumes it, no samples asked while suspended. `make -C platform/web saves-proof`: `suspend` writes every waiting key; two runtimes, one-record-per-key host, both keys back. |
 
 Then the lead, in Chrome, with `frame.html` (one browser at a time): held until ▶, suspend behind a cover (no
@@ -143,9 +157,11 @@ Firefox and Safari stay on the handoff's list.
 The handoff gets a section for the widget team: the new calls, and which part of `startside-setup.js` and of their
 guards they can remove.
 
-## What waits on the user
+## Decided (the widget team, through the user, December 4, 2026)
 
-- Point 6: no `"\t"` for carts in devkit mode, ever. The alternative is to type Tab into the cart and still let the
-  focus move. That is not a trap, but the cart gets a key whose focus has gone elsewhere.
-- Point 1: start without the ahead-of-time compile, and add it only if ▶ is slow.
-- The names: `Module.side08Start = 'held'`, `begin()`, `suspend()` / `resume()`, `{ base64 }`.
+- Tab: never given to a cart (WCAG 2.1.2). No cart they know of needs it.
+- No ahead-of-time compile; if one comes later, the host's choice, off by default. Measure ▶ on a phone first.
+- The names stand: `Module.side08Start = 'held'`, `begin(cart)`, `suspend()` / `resume()` (distinct from
+  `pico8SetPaused`: no menu, the cart's state kept, no catch-up burst on resume), `load({ base64 })` and the first
+  `begin({ base64 })`.
+- `ready` rejects when the wasm fails to start (point 8).
