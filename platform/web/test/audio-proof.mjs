@@ -63,7 +63,9 @@ function runModule(scope, url, blobs) {
 // --- the fake output ---------------------------------------------------------------
 
 // opts: sampleRate, burst (frames rendered at once, a multiple of 128), state
-// (the context's state when made), refuseBlob (addModule refuses Blob URLs).
+// (the context's state when made), refuseBlob (addModule refuses Blob URLs),
+// baseLatency (what the context says; default the burst, as browsers roughly
+// do; 0 to make audio.js measure it all).
 function makeAudio(opts) {
   const audio = {
     contexts: [],
@@ -85,6 +87,7 @@ function makeAudio(opts) {
       this.sampleRate = sampleRate;
       this.state = opts.state || 'suspended';
       this.frames = 0;
+      this.baseLatency = opts.baseLatency ?? burst / sampleRate;
       this.destination = { kind: 'destination' };
       this.gains = [];
       this.startAudioTime = null; // the output's own clock when made (s)
@@ -105,12 +108,19 @@ function makeAudio(opts) {
       return this.frames / this.sampleRate;
     }
     createGain() {
-      const gn = { gain: { value: 1 }, connect: (to) => (gn.to = to) };
+      const gn = {
+        gain: { value: 1, target: null, setTargetAtTime: (v, at, tc) => Object.assign(gn.gain, { target: v, at, tc, value: v }) },
+        connect: (to) => (gn.to = to),
+      };
       this.gains.push(gn);
       return gn;
     }
     resume() {
       if (this.state !== 'closed') this.state = 'running';
+      return Promise.resolve();
+    }
+    close() {
+      this.state = 'closed';
       return Promise.resolve();
     }
   }
@@ -120,7 +130,11 @@ function makeAudio(opts) {
       const cls = audio.scope && audio.scope.processors[name];
       if (!cls) throw new Error('no processor ' + name);
       audio.nodeOptions = o;
-      const wport = { onmessage: null, postMessage: (msg) => audio.toMain.push(structuredClone(msg)) };
+      // each node its own pair of queues, as each has its own MessageChannel
+      const toMain = (audio.toMain = []);
+      const toWorklet = (audio.toWorklet = []);
+      const scope = audio.scope;
+      const wport = { onmessage: null, postMessage: (msg) => toMain.push(structuredClone(msg)) };
       audio.scope.__port = wport;
       audio.proc = new cls();
       audio.wport = wport;
@@ -128,10 +142,12 @@ function makeAudio(opts) {
         onmessage: null,
         postMessage: (msg) => {
           // a structured clone into the worklet's realm
-          audio.toWorklet.push(ArrayBuffer.isView(msg) ? new audio.scope.Int16Array(msg) : structuredClone(msg));
+          toWorklet.push(ArrayBuffer.isView(msg) ? new scope.Int16Array(msg) : structuredClone(msg));
         },
       };
       this.connect = (to) => (this.to = to);
+      this.disconnect = () => (this.to = null);
+      this.onprocessorerror = null;
       audio.node = this;
     }
   }
@@ -242,7 +258,10 @@ async function makePage(opts = {}) {
   }
   context.window = context;
   vm.createContext(context);
-  if (opts.pageContext && audio) context.pico8_audio_context = new audio.globals.AudioContext();
+  if (opts.pageContext && audio) {
+    context.pico8_audio_context = new audio.globals.AudioContext();
+    if (opts.pageContextState) context.pico8_audio_context.state = opts.pageContextState;
+  }
   for (const [i, s] of [runtimeSrc, workletSrc, audioSrc].entries()) vm.runInContext(s, context, { filename: ['runtime.js', 'worklet.js', 'audio.js'][i] });
   // the module's seed, so the runs are the same each time
   context.side08Hooks.beforeFirstStep.push((rt) => rt.module._side08_set_seed(0x10000));
@@ -290,6 +309,11 @@ async function makePage(opts = {}) {
 // stat(50) as the samples pulled say it should be (mod 32), against the cart's
 const noteFor = (pulled) => Math.floor(pulled / NOTE) % 32;
 const near = (a, b, tol = 1) => Math.min((a - b + 32) % 32, (b - a + 32) % 32) <= tol;
+// n within [lo - 1, hi + 1], going up mod 32 from lo to hi
+const within = (n, lo, hi) => {
+  const span = (hi - lo + 32) % 32;
+  return span >= 30 || (n - lo + 1 + 32) % 32 <= span + 2;
+};
 
 // --- scenarios ---------------------------------------------------------------------
 
@@ -328,6 +352,7 @@ function resample(outRate, freq, seconds, chunks) {
     scope.currentTime = b / outRate;
     proc.process([], out);
     y.set(out[0][0], b);
+    proc.minCount = Math.min(proc.minCount ?? Infinity, proc.count);
   }
   return { y, amp: amp / 32768, proc, toMain };
 }
@@ -402,44 +427,75 @@ scenario('resampler: dry plays silence and keeps its place; counted once; the ne
   check(r.played === 40 + 1000 + 1000 && r.queued === 0, `flushed samples count as played: ${r.played}`);
 });
 
-// The queue over ten minutes, through runtime.js's loop.
+// The queue over ten minutes, through runtime.js's loop: small bursts at
+// every display rate and clock ratio; large bursts (big hardware buffers)
+// at 60 Hz and with the clocks apart.
 const LONG = 600;
+const queueCases = [];
 for (const [sr, burst] of [[48000, 256], [44100, 1024]]) {
-  for (const [hz, stepsPerAudioSecond] of [[60, 60], [59.94, 59.94], [60, 60.06], [50, 60], [120, 60]]) {
-    const ratio = 60 / stepsPerAudioSecond; // audio seconds per page second
-    scenario(`queue: ${LONG / 60} min at ${sr} Hz (bursts of ${burst}), a ${hz} Hz display, ${stepsPerAudioSecond} steps an audio second`, async (check) => {
-      const page = await makePage({ audio: { sampleRate: sr, burst }, ratio });
-      page.run(0.5, hz);
-      await page.gesture();
-      const startAudio = page.audioTime();
-      const startPulled = page.stats.pulled;
-      const startSteps = page.rt.steps;
-      let notes = 0;
-      let wrong = 0;
-      page.run(LONG, hz, (i) => {
-        if (i % 600 === 0) {
-          notes++;
-          if (!near(page.note(), noteFor(page.stats.pulled))) wrong++;
-        }
-      });
-      const s = page.stats;
-      const audioElapsed = page.audioTime() - startAudio;
-      const steps = page.rt.steps - startSteps;
-      const q = page.audio.queue.slice(Math.ceil((sr / burst) * 2)).map((n) => (n * 1000) / RATE);
-      const qmin = Math.min(...q);
-      const qmax = Math.max(...q);
-      check(s.mode === 'output' && s.worklet === 'blob' && s.context === 'running', `mode ${s.mode}, worklet ${s.worklet}, context ${s.context}`);
-      check(s.dry === 0, `dry ${s.dry}`);
-      check(qmin >= 100 - (burst * 1000) / sr - 1000 / 60 - 5 && qmax <= 101, `the worklet's queue after each burst: ${qmin.toFixed(1)} to ${qmax.toFixed(1)} ms (mean ${(q.reduce((a, b) => a + b, 0) / q.length).toFixed(1)})`);
-      const pulled = s.pulled - startPulled;
-      const expected = RATE * audioElapsed;
-      check(Math.abs(pulled - expected) <= 2205 + 368, `pulled ${pulled} in ${audioElapsed.toFixed(3)} audio s (${steps} steps): 22050 x elapsed = ${expected.toFixed(0)}, off by ${(pulled - expected).toFixed(0)}`);
-      check(s.discarded === page.stats.pulled - s.sent && s.overflow === 0, `sent ${s.sent}, discarded ${s.discarded} (before the gesture), overflow ${s.overflow}`);
-      check(wrong === 0, `stat(50) follows the samples pulled at ${notes} checks (${wrong} off)`);
-      check(page.fetches === 0, 'nothing fetched');
-    });
-  }
+  for (const hs of [[60, 60], [59.94, 59.94], [60, 60.06], [50, 60], [120, 60]]) queueCases.push([sr, burst, ...hs]);
 }
+for (const [sr, burst] of [[48000, 2048], [48000, 4096], [48000, 8192], [96000, 2048], [96000, 8192], [44100, 8192]]) {
+  for (const hs of [[60, 60], [59.94, 59.94]]) queueCases.push([sr, burst, ...hs]);
+}
+for (const [sr, burst, hz, stepsPerAudioSecond] of queueCases) {
+  const ratio = 60 / stepsPerAudioSecond; // audio seconds per page second
+  scenario(`queue: ${LONG / 60} min at ${sr} Hz (bursts of ${burst}, ${((burst * 1000) / sr).toFixed(1)} ms), a ${hz} Hz display, ${stepsPerAudioSecond} steps an audio second`, async (check) => {
+    const page = await makePage({ audio: { sampleRate: sr, burst }, ratio });
+    page.run(0.5, hz);
+    await page.gesture();
+    const startAudio = page.audioTime();
+    const startPulled = page.stats.pulled;
+    const startSteps = page.rt.steps;
+    let notes = 0;
+    let wrong = 0;
+    let flaps = 0;
+    let mode = null;
+    let before = page.stats.pulled;
+    page.run(LONG, hz, (i) => {
+      const st = page.stats;
+      if (i > hz && st.mode !== mode) flaps++;
+      mode = st.mode;
+      // the cart read stat(50) in a step of this frame: after the samples
+      // pulled before the frame, before those its last step pulled
+      if (i % 600 === 0) {
+        notes++;
+        if (!within(page.note(), noteFor(before), noteFor(st.pulled))) wrong++;
+      }
+      before = st.pulled;
+    });
+    const s = page.stats;
+    const audioElapsed = page.audioTime() - startAudio;
+    const steps = page.rt.steps - startSteps;
+    const q = page.audio.queue.slice(Math.ceil((sr / burst) * 2)).map((n) => (n * 1000) / RATE);
+    const qmin = Math.min(...q);
+    const qmax = Math.max(...q);
+    const burstMs = (burst * 1000) / sr;
+    const between = Math.max(1000 / hz, 1000 / 60); // between two frames with a step
+    check(s.mode === 'output' && s.worklet === 'blob' && s.context === 'running' && flaps === 0, `mode ${s.mode} throughout (${flaps} changes), worklet ${s.worklet}, context ${s.context}`);
+    check(s.dry === 0, `dry ${s.dry}`);
+    check(s.burstMs >= Math.max(burstMs, between) - 1 && s.burstMs <= burstMs + between + 1 && Math.abs(s.targetMs - Math.max(100, 2 * s.burstMs + 2000 / 60)) < 0.01,
+      `burst measured ${s.burstMs.toFixed(1)} ms (the output's ${burstMs.toFixed(1)}, frames with a step ${between.toFixed(1)} apart); target ${s.targetMs.toFixed(1)} ms`);
+    check(qmin >= s.targetMs - burstMs - between - 5 && qmax <= s.targetMs + 1, `the worklet's queue after each burst: ${qmin.toFixed(1)} to ${qmax.toFixed(1)} ms (mean ${(q.reduce((a, b) => a + b, 0) / q.length).toFixed(1)})`);
+    const pulled = s.pulled - startPulled;
+    const expected = RATE * audioElapsed;
+    check(Math.abs(pulled - expected) <= (s.targetMs * RATE) / 1000 + 368, `pulled ${pulled} in ${audioElapsed.toFixed(3)} audio s (${steps} steps): 22050 x elapsed = ${expected.toFixed(0)}, off by ${(pulled - expected).toFixed(0)} (the queue: ${((s.targetMs * RATE) / 1000).toFixed(0)})`);
+    check(s.discarded === page.stats.pulled - s.sent && s.overflow === 0, `sent ${s.sent}, discarded ${s.discarded} (before the gesture), overflow ${s.overflow}`);
+    check(wrong === 0, `stat(50) follows the samples pulled at ${notes} checks (${wrong} off)`);
+    check(page.fetches === 0, 'nothing fetched');
+  });
+}
+
+scenario('queue: bursts of 8192 at 48000 with no baseLatency said: measured, dry once at most at the start, then never', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000, burst: 8192, baseLatency: 0 } });
+  await page.gesture();
+  page.run(5);
+  const d0 = page.stats.dry;
+  page.run(120);
+  const s = page.stats;
+  check(d0 <= 1 && s.dry === d0, `dry ${d0} in the first 5 s (before the first burst is seen), ${s.dry - d0} in the 120 s after; burst ${s.burstMs.toFixed(1)} ms, target ${s.targetMs.toFixed(1)} ms`);
+  check(Math.abs(s.pulled - RATE * 125) <= (s.targetMs * RATE) / 1000 + 368, `pulled ${s.pulled} in 125 s (22050 x 125 = ${RATE * 125})`);
+});
 
 // The same ten minutes with a fixed 367 or 368 samples a step: the plan's warning, shown.
 scenario('control: a fixed number of samples a step (367.5 on average) against a 48000 Hz output running 0.1% fast drifts', async (check) => {
@@ -518,15 +574,15 @@ scenario('mute: a gain of 0; the pulls go on and stat(50) advances', async (chec
   const n0 = page.note();
   page.run(10);
   const s = page.stats;
-  check(page.context.pico8_state.sound_volume === 0 && gn.gain.value === 0, `pico8ToggleSound(): sound_volume ${page.context.pico8_state.sound_volume}, gain ${gn.gain.value}`);
+  check(page.context.pico8_state.sound_volume === 0 && gn.gain.target === 0 && gn.gain.tc === 0.01, `pico8ToggleSound(): sound_volume ${page.context.pico8_state.sound_volume}, gain ramped to ${gn.gain.target} (setTargetAtTime, time constant ${gn.gain.tc} s)`);
   check(Math.abs(s.pulled - a - RATE * 10) <= 2205 && s.mode === 'output' && s.dry === 0, `muted: ${s.pulled - a} pulled in 10 s, sent to the worklet (mode ${s.mode}), dry ${s.dry}`);
   check(page.note() !== n0 && near(page.note(), noteFor(s.pulled)), `stat(50) ${n0} -> ${page.note()}`);
   page.context.Module.pico8ToggleSound();
   page.run(0.1);
-  check(gn.gain.value === 1, `sound on again: gain ${gn.gain.value}`);
+  check(gn.gain.target === 1, `sound on again: gain ramped to ${gn.gain.target}`);
   page.context.pico8_state.sound_volume = 128;
   page.run(0.1);
-  check(gn.gain.value === 0.5, `the page sets sound_volume 128: gain ${gn.gain.value}`);
+  check(gn.gain.target === 0.5, `the page sets sound_volume 128: gain ramped to ${gn.gain.target}`);
 });
 
 scenario('a stall (a 5 s frame): no burst of pulls for it; the queue recovers', async (check) => {
@@ -565,11 +621,15 @@ scenario('the audio stalls (no render for 1 s): pulls by time meanwhile, by the 
   page.run(1);
   const s1 = page.stats;
   check(s1.mode === 'time' && Math.abs(s1.pulled - a - RATE * 0.75) <= 368, `audio frozen 1 s: mode ${s1.mode} after 250 ms, ${s1.pulled - a} pulled (22050 x 0.75 = 16538), discarded`);
+  check(page.audio.toWorklet.some((m) => m && m.flush), 'to time: the worklet is told to flush (what it holds would play late)');
   page.audio.frozen = false;
+  page.audio.deliverToWorklet();
+  check(page.audio.proc.count === 0, `unfrozen: the worklet's queue flushed (${page.audio.proc.count})`);
   page.run(3);
   const s2 = page.stats;
   const q = page.audio.queue.slice(-200).map((n) => (n * 1000) / RATE);
-  check(s2.mode === 'output' && Math.min(...q) >= 75, `back: mode ${s2.mode}, queue ${Math.min(...q).toFixed(1)} to ${Math.max(...q).toFixed(1)} ms; dry ${s2.dry} (the freeze itself: none counted, told idle)`);
+  check(s2.mode === 'output' && Math.min(...q) >= 75, `back: mode ${s2.mode}, queue ${Math.min(...q).toFixed(1)} to ${Math.max(...q).toFixed(1)} ms`);
+  check(s2.dry === 0, `dry ${s2.dry}: the freeze itself is not counted (nothing played; flushed)`);
 });
 
 scenario('hidden page: no steps, the queue drains to silence (not counted as dry); back: one refill, no burst', async (check) => {
@@ -614,6 +674,88 @@ scenario('a cart change or reset flushes the queue: the old sound stops at once'
   check(ok && page.audio.proc.count === 0 && page.audio.proc.played === sent2, `load(): flushed too (queue ${page.audio.proc.count})`);
   page.run(2);
   check(page.stats.dry === 0, `dry ${page.stats.dry}`);
+});
+
+scenario('a crashed step, then load(): the first step pulls one step\'s worth, not the time stopped', async (check) => {
+  const page = await makePage({ audio: null });
+  page.run(2);
+  const m = page.m;
+  const real = m._side08_step;
+  m._side08_step = () => {
+    throw new Error('trap (test)');
+  };
+  page.run(0.1);
+  m._side08_step = real;
+  page.run(5); // crashed: no steps
+  const a = page.stats.pulled;
+  check(page.context.pico8_state.system_messages.some((x) => /step failed/.test(x)) && page.stats.pulled === a, 'the step failed; nothing pulled since');
+  await page.rt.load(MUSICTEST);
+  page.frame(1000 / 60);
+  const first = page.stats.pulled - a;
+  check(first <= 368, `after load(): ${first} pulled in the first frame (5 s would be ${RATE * 5})`);
+  const b = page.stats.pulled;
+  page.run(2);
+  check(Math.abs(page.stats.pulled - b - RATE * 2) <= 368, `then ${page.stats.pulled - b} in 2 s`);
+});
+
+scenario('a closed context: the page\'s, given closed, is not used; ours closed later: by time, then a new one at the next gesture', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000, state: 'running' }, pageContext: true, pageContextState: 'closed' });
+  const given = page.context.pico8_audio_context;
+  page.run(1);
+  check(page.context.side08Audio.context === null && page.stats.mode === 'time', `given closed: not adopted (mode ${page.stats.mode})`);
+  await page.gesture();
+  page.run(3);
+  const ours = page.context.pico8_audio_context;
+  check(ours !== given && page.audio.contexts.length === 2 && page.stats.mode === 'output' && page.stats.dry === 0, `a gesture: a new context of ours (${page.audio.contexts.length} made), mode ${page.stats.mode}, dry ${page.stats.dry}`);
+  await ours.close();
+  const a = page.stats.pulled;
+  page.run(2);
+  let s = page.stats;
+  check(s.mode === 'time' && s.context === 'closed' && Math.abs(s.pulled - a - RATE * 2) <= 368, `closed: mode ${s.mode}, ${s.pulled - a} pulled in 2 s, by time`);
+  await page.gesture();
+  page.run(3);
+  s = page.stats;
+  check(page.audio.contexts.length === 3 && page.context.pico8_audio_context === page.audio.ctx && s.mode === 'output' && s.context === 'running' && s.dry === 0 && s.worklet === 'blob',
+    `the next gesture: another context (${page.audio.contexts.length} made), mode ${s.mode}, worklet ${s.worklet}, dry ${s.dry}`);
+});
+
+scenario('the worklet fails (processorerror): by time from then on', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(2);
+  page.audio.node.onprocessorerror({ message: 'boom (test)' });
+  const a = page.stats.pulled;
+  page.run(2);
+  const s = page.stats;
+  check(s.worklet === 'failed' && s.mode === 'time' && Math.abs(s.pulled - a - RATE * 2) <= 368 && /stopped/.test(s.error), `worklet ${s.worklet}, mode ${s.mode}, ${s.pulled - a} pulled in 2 s, error "${s.error}"`);
+});
+
+for (const outRate of [3000, 8000, 96000]) {
+  scenario(`resampler: a context at ${outRate} Hz: the queue never counts below 0, a 440 Hz sine keeps its frequency`, async (check) => {
+    const { y, proc } = resample(outRate, 440, 10, [1, 367, 2205, 7]);
+    let rising = 0, first = -1, last = -1;
+    for (let i = 1; i < y.length; i++) if (y[i - 1] < 0 && y[i] >= 0) { if (first < 0) first = i; last = i; rising++; }
+    const measured = ((rising - 1) * outRate) / (last - first);
+    check(Math.abs(measured - 440) / 440 < 1e-3 && proc.count >= 0 && proc.minCount >= 0 && proc.dry === 0, `${measured.toFixed(3)} Hz; the queue's least ${proc.minCount}; dry ${proc.dry}; waits for ${proc.need} samples`);
+  });
+}
+
+scenario('worklet: overflow counted as played; the report\'s time from the block\'s own length', async (check) => {
+  const scope = workletScope(48000);
+  vm.runInContext(workletSrc, scope);
+  const reports = [];
+  scope.__port = { postMessage: (m) => reports.push(m) };
+  const proc = new scope.processors['side08-sound']();
+  const total = (1 << 17) + 5000;
+  proc.port.onmessage({ data: new scope.Int16Array(total) });
+  check(proc.overflow === 5000 && proc.played + proc.count === total, `${total} posted: overflow ${proc.overflow}, played ${proc.played} + queued ${proc.count} = ${proc.played + proc.count}`);
+  scope.currentFrame = 4800;
+  scope.currentTime = 0.1;
+  proc.port.onmessage({ data: { flush: true } });
+  const out = [[new Float32Array(256)]];
+  for (let i = 0; i < 8; i++) proc.process([], out); // the 8th block reports
+  const r = reports[reports.length - 1];
+  check(Math.abs(r.time - (0.1 + 256 / 48000)) < 1e-9, `a 256-frame block reports time ${r.time.toFixed(6)} (0.1 + 256/48000)`);
 });
 
 // --- run ---------------------------------------------------------------------------
