@@ -119,7 +119,7 @@ SIDE08_API int side08_frame_drawn(void);
 
 // The cart's rate: 60 when it defines _update60, 30 otherwise (a cart with
 // _update, or only _draw); 0 before the cart's code has run (before the first
-// step after a load or reset). Either way the page steps 60 times a second.
+// step after a load or reset). Found once a start, cheap to call every frame. Either way the page steps 60 times a second.
 SIDE08_API int side08_cart_fps(void);
 
 // ===========================================================================
@@ -160,6 +160,9 @@ SIDE08_API void side08_set_mouse(int x, int y, int buttons);
 // Queued (32 at most; more are dropped); a step gives the cart one, the next in
 // the queue, at its first read of the input (before _update/_update60): a
 // cart's stat(30) sees one key a frame, a 30 fps cart one every other step.
+// Keys wait while the pause menu is open, and through the reads the core drops
+// after it closes (or a cart starts) until O and X are released: typed in the
+// menu, a key reaches the cart once it runs again.
 SIDE08_API void side08_set_key(const char* key);
 
 // ===========================================================================
@@ -178,6 +181,8 @@ SIDE08_API int side08_is_paused(void);
 //   - Opening is refused while the cart's loop isn't running (its code ended
 //     without _update/_draw: nothing would draw the menu); see side08_step().
 //   - Nothing happens when the state is already the one asked.
+//   - A menu-bit press not yet acted on (see side08_set_buttons()) is dropped:
+//     the call says what the menu is when the next step starts.
 // 0 with no cart.
 SIDE08_API int side08_set_paused(int paused);
 
@@ -309,10 +314,11 @@ SIDE08_API int side08_save_flush(void);
 // with an empty cart list; side08_reset() brings the cart back):
 //   0  no: the cart runs (or no cart is loaded);
 //   1  the cart failed: an error in its code (syntax or runtime), a cartdata()
-//      key over 64 characters included (an error in the core's own Lua);
-//   2  the cart asked to stop: extcmd("shutdown") (pico8_state.shutdown_requested).
-//      Also, today, a fifth cartdata() key: the core refuses it by sending the
-//      cart to its start screen and keeps no trace of why.
+//      key over 64 characters included (an error in the core's own Lua), and a
+//      fifth cartdata() key ("too many cart data keys (max 4)"; today its dset()
+//      calls still land in the fourth key's save, a core bug);
+//   2  the cart asked to stop: extcmd("shutdown") (pico8_state.shutdown_requested),
+//      and only that.
 SIDE08_API int side08_start_screen(void);
 
 // With side08_start_screen() == 1, the error's message as the core keeps it,

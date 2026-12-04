@@ -29,6 +29,8 @@ static std::deque<std::string> inKeys;
 static const size_t KEY_QUEUE_MAX = 32;
 static int inReads = 0;
 static bool inFirstRead = true;
+static bool inKeysHeld = false;
+static bool inDropping = false;
 
 void webhost_set_buttons(uint8_t held) {
     inPending |= held & ~inHeld;
@@ -58,8 +60,13 @@ int webhost_reads() {
     return inReads;
 }
 
-void webhost_begin_step() {
+void webhost_begin_step(bool paused) {
     inFirstRead = true;
+    inKeysHeld = paused;
+}
+
+void webhost_drop_until_released() {
+    inDropping = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +191,14 @@ InputState_t Host::scanInput() {
     // A key only at a step's first read: the one the cart's code sees (in a
     // working step the loop reads again in flip(), and the next step's first
     // read replaces that before the cart looks).
-    bool key = inFirstRead && !inKeys.empty();
+    // Not in the pause menu's reads, nor in a read the core drops (it mirrors
+    // Vm::update_buttons: after the menu closes or a cart starts, every read
+    // until O and X are both released): the key waits for the cart.
+    bool dropped = inDropping;
+    if (inDropping && ((inHeld | inPending) & 0x30) == 0) {
+        inDropping = false;
+    }
+    bool key = inFirstRead && !inKeysHeld && !dropped && !inKeys.empty();
     inFirstRead = false;
     InputState_t state {
         inPending, (uint8_t)(inHeld | inPending),

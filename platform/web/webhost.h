@@ -15,14 +15,18 @@
 // newly held is pending until the next read.
 void webhost_set_buttons(uint8_t held);
 void webhost_set_mouse(int16_t x, int16_t y, uint8_t buttons);
-// A key typed: queued (32 at most), one given at the first read of a step.
+// A key typed: queued (32 at most), one given at the first read of a step, kept
+// while the pause menu is open and through the reads the core drops.
 void webhost_push_key(const std::string& key);
 // Forget the pending presses, clicks and keys (a cart starts).
 void webhost_drop_pending();
 // How many times the core read the input so far.
 int webhost_reads();
-// A step begins (its first read may give a key).
-void webhost_begin_step();
+// A step begins (its first read may give a key, unless the menu is open).
+void webhost_begin_step(bool paused);
+// The core now drops its reads until O and X are released (the menu closed, a
+// cart started): no key is given in those reads.
+void webhost_drop_until_released();
 
 // --- Saves -----------------------------------------------------------------
 

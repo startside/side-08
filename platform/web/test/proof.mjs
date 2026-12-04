@@ -379,6 +379,79 @@ gpio 20`,
     ],
   },
   {
+    name: 'inputtest.p8: keys typed in the pause menu reach the cart after it closes',
+    script: `init
+load test/carts/inputtest.p8
+step 4
+set_paused 1
+key a
+step 4
+gpio 14
+buttons 0x10
+set_paused 0
+key b
+step 4
+gpio 14
+buttons 0
+step 8
+gpio 14
+gpio 16
+gpio 17
+set_paused 1
+step 2
+key c
+buttons 0x10
+step 2
+paused
+buttons 0
+step 8
+gpio 14
+gpio 18`,
+    checks: (l) => [
+      [value(l, 'gpio', 0) === '14 0', 'a key typed in the menu: not taken by the menu'],
+      [value(l, 'gpio', 1) === '14 0', 'closed with O held: kept through the dropped reads'],
+      [values(l, 'gpio').slice(2, 5).join() === '14 2,16 97,17 98', 'released: both reach the cart, in order'],
+      [value(l, 'paused') === '0' && values(l, 'gpio').slice(5).join() === '14 3,18 99',
+        'a key typed as the menu\'s own "continue" (O) closes it: reaches the cart'],
+    ],
+  },
+  {
+    name: 'inputtest.p8: the page\'s pause call wins over a menu-bit press pending',
+    script: `init
+load test/carts/inputtest.p8
+step 4
+buttons 0x40
+set_paused 1
+step 1
+paused
+buttons 0
+step 1
+buttons 0x40
+set_paused 0
+step 1
+paused
+buttons 0
+buttons 0x40
+toggle_paused
+step 1
+paused`,
+    checks: (l) => [
+      [value(l, 'paused', 0) === '1', 'press then set_paused(1): open'],
+      [value(l, 'paused', 1) === '0', 'press then set_paused(0): closed'],
+      [value(l, 'toggle_paused') === '1' && value(l, 'paused', 2) === '1', 'press then toggle_paused: open, as toggled'],
+    ],
+  },
+  {
+    name: 'fivekeys.p8: a fifth cartdata() key is an error',
+    script: 'init\nload test/carts/fivekeys.p8\nstep 3\nstart_screen\nerror\noutbox',
+    checks: (l) => [
+      [value(l, 'start_screen') === '1', 'start_screen 1'],
+      [value(l, 'error') === 'too\\smany\\scart\\sdata\\skeys\\s(max\\s4)', 'error "too many cart data keys (max 4)"'],
+      [value(l, 'outbox') === '4' && values(l, 'save')[3].startsWith('k4 0005'),
+        'four keys saved; the fifth dset() lands in k4 (core bug, kept visible here)'],
+    ],
+  },
+  {
     name: 'frame_drawn and cart_fps, at 30 and 60 fps',
     script: `init
 load test/carts/inputtest.p8

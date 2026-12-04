@@ -46,6 +46,8 @@ static bool _codeRan = false;
 // The menu bit: newly held since the last side08_set_buttons(), not yet acted on.
 static uint8_t _heldButtons = 0;
 static bool _menuPress = false;
+// side08_cart_fps(), found once a start.
+static int _cartFps = 0;
 // Input reads by the core during the last step (side08_frame_drawn()).
 static int _readsLastStep = 0;
 
@@ -99,7 +101,9 @@ static bool startKeptCart() {
     // and X are released. Vm::QueueCartChange() sets that (and leaves the pause
     // menu, sound on); the load right after takes the queued change off.
     webhost_drop_pending();
+    webhost_drop_until_released();
     _menuPress = false;
+    _cartFps = 0;
     _vm->QueueCartChange(_cartBytes.data(), _cartBytes.size());
 
     // Closing the cart may write its save (the core's own write).
@@ -133,6 +137,7 @@ static void closePause() {
     if (_vm->IsPaused()) {
         _memory->drawState.suppressPause = 0;
         _vm->togglePauseMenu();
+        webhost_drop_until_released();
     }
 }
 
@@ -266,12 +271,21 @@ int side08_step(void) {
     }
 
     bool wasOnCoreScreen = onCoreScreen();
+    bool wasPaused = _vm->IsPaused();
     int readsBefore = webhost_reads();
-    webhost_begin_step();
+    webhost_begin_step(wasPaused);
 
     bool ret = _vm->Step();
     catchCoreError();
     _readsLastStep = webhost_reads() - readsBefore;
+    // The core closed its menu ("continue") or changed cart itself: it drops
+    // its reads until O and X are released.
+    if ((wasPaused && !_vm->IsPaused()) || _vm->GetFrameCount() == 0) {
+        webhost_drop_until_released();
+    }
+    if (_vm->GetFrameCount() == 0) {
+        _cartFps = 0;
+    }
     // The loop runs while the core's coroutine lives. On the step where the
     // cart's code ends, the core still says it does (it sees the end at the
     // next step). The code that ends without a loop does so in the cart's first
@@ -332,7 +346,10 @@ int side08_cart_fps(void) {
     if (!_vm || !_haveCart || !_codeRan) {
         return 0;
     }
-    return cartDefines("_update60") ? 60 : 30;
+    if (_cartFps == 0) {
+        _cartFps = cartDefines("_update60") ? 60 : 30;
+    }
+    return _cartFps;
 }
 // ---------------------------------------------------------------------------
 // Input
@@ -369,6 +386,8 @@ int side08_set_paused(int paused) {
     if (!_vm || !_haveCart) {
         return 0;
     }
+    // The page's own call wins over a menu-bit press not yet acted on.
+    _menuPress = false;
     if (paused) {
         openPause();
     } else {
