@@ -20,8 +20,10 @@ anything, even a small fix:
 
 ## The carts outside the repo
 
-Woodworm, Moss Moss and Prism Planet are not committed (their licences are still to confirm). They live in
-`~/Dev/side-08-carts/`: run the tools with `SIDE08_CARTS=~/Dev/side-08-carts`, and the page target with
+Carts that are not ours are not committed. They live in `~/Dev/side-08-carts/`: Woodworm, Moss Moss and Prism
+Planet (licences still to confirm), and six MIT carts from their authors' GitHub repositories, listed with their
+sources and licences in that folder's `README.md` (five run with `tools/scripts/smoke.txt`; Elephant needs its
+`#include` files and doesn't load). A cart's presence there is not catalogue admission. For all of them run the tools with `SIDE08_CARTS=~/Dev/side-08-carts`, and the page target with
 `WOODWORM=~/Dev/side-08-carts/woodworm.p8.png` (the Makefile's default is still `~/Downloads`). Never commit them.
 Carts written for a test go in `test/carts/`.
 

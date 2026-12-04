@@ -1,0 +1,9 @@
+# A generic load-and-start check for carts without a script of their own: the title, X then O, a
+# second screen. 600 steps. Not a walkthrough and not compared with the official player.
+wait 180
+moment title
+press X 2
+wait 120
+press O 2
+wait 296
+moment after_start
