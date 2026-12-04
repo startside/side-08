@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../../source/vm.h"
+#include "../../source/cart.h"
 #include "../../source/PicoRam.h"
 #include "../../source/Audio.h"
 #include "../../source/host.h"
@@ -24,8 +25,12 @@ static PicoRam* _memory = nullptr;
 static Audio* _audio = nullptr;
 static Vm* _vm = nullptr;
 
-// The cart's bytes, kept for reset: the core queues a pointer, not a copy.
+// The running cart's bytes, kept for reset.
 static std::vector<uint8_t> _cartBytes;
+
+// False until a cart loads, and after the core failed to load one: then
+// stepping would resume a closed cart's Lua.
+static bool _cartRunning = false;
 
 static bool _seedSet = false;
 static uint32_t _seedBits = 0;
@@ -41,6 +46,24 @@ static void applySeed() {
     if (_vm && _seedSet) {
         _vm->api_srand(fix32::frombits((int32_t)_seedBits));
     }
+}
+
+// Loads and starts the cart in _cartBytes, at once, as Vm::vm_load does: load,
+// then run (which seeds from the clock and readies the cart's code to run on
+// the next step); our seed goes in after. On failure: the "no cart" state.
+static bool startKeptCart() {
+    // Leave the pause menu, as Vm::QueueCartChange() does. Toggled twice at most:
+    // the first toggle may only clear a cart's suppressPause.
+    for (int i = 0; i < 2 && _vm->IsPaused(); i++) {
+        _vm->togglePauseMenu();
+    }
+    _cartRunning = _vm->LoadCart(_cartBytes.data(), _cartBytes.size(), false);
+    if (!_cartRunning) {
+        return false;
+    }
+    _vm->vm_run();
+    applySeed();
+    return true;
 }
 
 extern "C" {
@@ -81,16 +104,17 @@ int side08_load_cart(const uint8_t* data, int size) {
     if (!_vm || !data || size <= 0) {
         return 0;
     }
-    _cartBytes.assign(data, data + size);
-
-    // As Vm::vm_load: load, then run (which seeds from the clock and readies the
-    // cart's code to run on the next step). Our seed goes in after.
-    if (!_vm->LoadCart(_cartBytes.data(), _cartBytes.size(), false)) {
-        return 0;
+    // Parse first, close nothing: Vm::LoadCart() closes the running cart before
+    // it knows the new one is good, and a failure there would leave the old
+    // cart's Lua running with no cart behind it.
+    {
+        Cart probe(data, (size_t)size);
+        if (!probe.LoadError.empty() || probe.LuaString.empty()) {
+            return 0;
+        }
     }
-    _vm->vm_run();
-    applySeed();
-    return 1;
+    _cartBytes.assign(data, data + size);
+    return startKeptCart() ? 1 : 0;
 }
 
 void side08_set_seed(uint32_t seed_bits) {
@@ -108,7 +132,7 @@ void side08_set_buttons(int held) {
 }
 
 int side08_step(void) {
-    if (!_vm) {
+    if (!_vm || !_cartRunning) {
         return 0;
     }
     // As the libretro port: a button held now and not at the last step is "down".
@@ -118,7 +142,8 @@ int side08_step(void) {
     bool ret = _vm->Step();
     _prevHeld = _held;
 
-    // A step that (re)loaded a cart ends with the frame count back at 0, the
+    // A step in which the core loaded a cart (a cart's own reset or load, an
+    // error sending it to the start screen) ends with the frame count at 0, the
     // cart started (seeded from the clock by vm_run) and its code not yet run.
     if (_vm->GetFrameCount() == 0) {
         applySeed();
@@ -127,11 +152,10 @@ int side08_step(void) {
 }
 
 int side08_reset(void) {
-    if (!_vm || _cartBytes.empty()) {
+    if (!_vm || !_cartRunning) {
         return 0;
     }
-    _vm->QueueCartChange(_cartBytes.data(), _cartBytes.size());
-    return 1;
+    return startKeptCart() ? 1 : 0;
 }
 
 int side08_frame_count(void) {
