@@ -9,8 +9,10 @@ what is left.
 
 - **side-08:** this repository, `main`. Today it is on this Mac only (`~/Dev/side-08`), with no remote of its own
   (`upstream` is fake-08, push disabled).
-- **z8lua:** the submodule `libs/z8lua` comes from the fork https://github.com/startside/z8lua, branch `side-08`.
-  The fork adds three fixes: an include, nested one-line `if`s, and `chr` with any number of arguments.
+- **z8lua:** the submodule `libs/z8lua` comes from the fork https://github.com/startside/z8lua, branch
+  `side-08-next`. It is jtothebell's latest z8lua (`z8lua-3ds-switch`, July 19, 2026, newer than the one fake-08
+  ships) with two fixes of ours: only `_ENV` falls back to the PICO-8 API (Dank Tomb), and a one-line `if`'s `else`
+  ends at its line.
 
 ## Building
 
@@ -24,10 +26,10 @@ The files a framed widget needs, from `platform/web/dist/`:
 
 | File | Size | What it is |
 | --- | --- | --- |
-| `side08.single.js` | 911 KB | The runtime with the wasm inside (base64). A sandboxed frame can't fetch the `.wasm`, so use this, not `side08.js` + `side08.wasm`. |
+| `side08.single.js` | 890 KB | The runtime with the wasm inside (base64). A sandboxed frame can't fetch the `.wasm`, so use this, not `side08.js` + `side08.wasm`. |
 | `saves.js` | 27 KB | Saves. Must run before `runtime.js`. |
-| `runtime.js` | 31 KB | The official player's page API: `pico8_buttons`, `pico8_gpio`, `pico8_state`, `Module.pico8Reset()`, etc. |
-| `worklet.js`, `audio.js` | 11 + 21 KB | Sound. Loaded after `runtime.js`. |
+| `runtime.js` | 42 KB | The official player's page API: `pico8_buttons`, `pico8_gpio`, `pico8_state`, `Module.pico8Reset()`, etc. |
+| `worklet.js`, `audio.js` | 10 + 32 KB | Sound. Loaded after `runtime.js`. |
 
 The plan says to deliver them as the consoles' are: `public/vendor/side08/`, with the side-08 commit they were
 built from and the script that builds them, as `public/vendor/ioq3/` does for Quake III.
@@ -73,19 +75,21 @@ The headers of `runtime.js`, `saves.js` and `audio.js` hold the full API. The wi
 - **Buttons:** `Module.pico8Reset()`, `pico8SetPaused(p)`, `pico8TogglePaused()`, `pico8ToggleSound()`.
 - **State:** `pico8_state`, which has `is_paused`, `sound_volume`, `system_messages` (a cart's error and the
   player's own messages), `side08_start_screen` and `side08_error`.
-- **Hooks:** `side08Hooks = { beforeFirstStep, afterStep, hidden, sound, load }`.
+- **Starting and stopping:** `Module.side08Start = 'held'`, `side08Runtime.begin(cart)`, `suspend()`, `resume()`
+  (below).
+- **Hooks:** `side08Hooks = { beforeFirstStep, afterStep, hidden, sound, load, begin, suspend, resume }`.
   - `side08Runtime.crashed` is set after a wasm trap.
   - `load(rt, reason, info)` has `info.afterTrap`.
-- **Loading a cart later:** `side08Runtime.load(urlOrBytes)`.
+- **Loading a cart later:** `side08Runtime.load(cart, { signal })`, the cart a URL, bytes or `{ base64 }`.
 - **Diagnostics:** `side08Audio.stats()`, which has `dry` and `dryEvents`.
 - **Not Lexaloffle's names:** `side08Saves.getAll/put` and `side08SavesOverMessages` are ours (an open choice in
   the plan).
 
-## The widget team's first feedback: what changed (draft, December 4, 2026)
+## Your first feedback: what changed (December 4, 2026)
 
-Your seven points, answered as `docs/plans/widget-feedback.md` plans them. **Landed on `main`:** the runtime
-(`runtime.js`, `frame.html`), the sound and the saves (`audio.js`, `saves.js`), each proved in Node and reviewed.
-**Not yet:** the browser checks in Chrome, Firefox and Safari. The full description of each call is in the header of
+Your points, answered as `docs/plans/widget-feedback.md` plans them. All landed on `main`: the runtime (`runtime.js`,
+`frame.html`), the sound and the saves (`audio.js`, `saves.js`), each proved in Node, reviewed, and checked in Chrome
+(below). Firefox and Safari are not checked yet. The full description of each call is in the header of
 `runtime.js`.
 
 | # | You asked | What side-08 now does | What you can remove |
@@ -107,12 +111,12 @@ Your seven points, answered as `docs/plans/widget-feedback.md` plans them. **Lan
 - `menuitem()` takes PICO-8's button mask in the index's high byte (Prism Planet's "MUTE MUSIC" shows), and a label
   without a callback keeps the callback.
 
-**Still to come, and how it affects you:**
-- **The ▶ click and the sound: done, untested in Safari.** `begin()` now calls a `begin` hook synchronously, before
+**The sound, and the checks in a browser:**
+- **The ▶ click and the sound.** `begin()` now calls a `begin` hook synchronously, before
   anything is loaded, and `audio.js` makes and resumes its sound there, inside your ▶ click. Nothing plays until the
   cart runs. If the player then fails to start, that sound is closed. A script of yours can use the same hook
   (`side08Hooks.begin`).
-- **Browser checks: Chrome done (December 4, 2026), Firefox and Safari not yet.** In Chrome, with the built
+- **Chrome: checked (December 4, 2026). Firefox and Safari: not yet.** In Chrome, with the built
   page on localhost, a held page asked no animation frame, fetched no wasm and made no sound for 2 s. A real ▶ click:
   the sound context was running when `begin()` returned, before the module existed, and the cart ran at 60 steps a
   second. `suspend()`: no frame, no step, sound suspended for 2 s; `resume()`: 60 steps a second and the sound running
@@ -120,9 +124,18 @@ Your seven points, answered as `docs/plans/widget-feedback.md` plans them. **Lan
   until `resume()`. Tab from the focused game moved focus to the next control, not prevented, and Woodworm kept
   running. Nothing said in `system_messages` in any of them. `frame.html?held=1` (the sandboxed frame) began on ▶
   as well; its sound state can't be read from outside the frame, so the sound checks used a same-origin page.
+- **Not checked, and it matters for a framed widget: ▶ outside the frame.** In `frame.html` the ▶ button is in the
+  host page, and the frame only gets a message, which doesn't carry the click's permission to play sound into the
+  frame. So the sound may stay suspended until the person clicks inside the game. If your ▶ is outside the frame,
+  either put it inside the frame (the `begin` hook then runs within the click), or give the frame
+  `allow="autoplay"` and check it. side-08 will check which works and say so.
 - **Dank Tomb: fixed.** It errored a few seconds into the tomb (`field 'qj' (a nil value)`): side-08's Lua answered
   a missing field of any table with the cart's global of that name. Now only `_ENV` falls back to the PICO-8 API, as
-  in PICO-8 (z8lua 5d5fe8cb, with a test). A kept listing replays the walk.
+  in PICO-8 (z8lua `side-08-next`, with tests). A kept listing replays the walk.
+- **More carts checked.** 25 kept listings replay carts after every change: Woodworm, Moss Moss, Prism Planet, and
+  22 more from their authors' itch.io pages and repositories (Dank Tomb, Just One Boss, Slipways, PICOHOT, The Lair,
+  UFO Swamp Odyssey, X-Zero, Terra and others). Most only check that the cart starts and runs; none is in the
+  catalogue (their licences are a person's to confirm).
 
 ## What was proved
 
@@ -152,7 +165,9 @@ In Chrome, in `frame.html` (opaque origin, no storage):
 - **Gamepads and full screen in the frame.** Untested. A frame may need its page's leave for these (the iframe's
   `allow` attribute, e.g. `gamepad; fullscreen`); `frame.html` sets none.
 - **Other browsers.** Only Chrome was tried. Firefox and Safari remain, especially the Blob URL worklet in an
-  opaque origin, and starting sound from a gesture inside a frame.
+  opaque origin, starting sound from a gesture inside a frame, and from the `begin` hook.
+- **Getting the code.** side-08 is on one Mac, with no remote of its own: how you get it (a repository, or the
+  built files in `public/vendor/side08/`) is still to decide.
 - **The catalogue.** `catalogue/` doesn't exist yet: a person must confirm each cart's licence, or quote its
   author's words, before it ships.
   - Woodworm: which Creative Commons licence is still to confirm.
