@@ -1,0 +1,45 @@
+# Woodworm (30 fps): the title, the instructions, the level shelf, a level.
+# The cart lives outside the repo (carts:woodworm.p8.png); report.mjs reads the
+# '#!' and '#:' lines as what a person does in the embed (tools/README.md).
+#! Woodworm keeps which levels you have finished: play it in a fresh browser profile or private window, so the shelf starts at level 1 as here.
+#: Start the cart and wait two seconds, pressing nothing: the title, the jar of sawdust and "PRESS X".
+at 120
+moment title
+#: Press X once and wait for the yellow note ("MOVE WORM WITH ... CARVE A REPLICA OF THE OBJECT ...") to settle.
+press X 2
+at 360
+moment instructions
+#: Press X once more and wait about four seconds: the shelf of 17 objects, the hand over the first, "LVL 1 - MUSHROOM".
+press X 2
+at 600
+moment shelf
+#: Press right three times, about half a second apart, and wait a second: the hand over the fourth object, "LVL 4 - PILLARS".
+press R 2
+wait 20
+press R 2
+wait 20
+press R 2
+wait 60
+moment shelf_pillars
+#: Press left three times, back to the mushroom, then X once, and wait about six seconds for the hands to leave: level 1, the mushroom on the left, a pink block on the right, the worm between, "O : UNDO  X : RESET".
+press L 2
+wait 20
+press L 2
+wait 20
+press L 2
+wait 40
+press X 2
+at 1060
+moment level1
+#: Press right three times, then up twice, about half a second apart, and wait a second: the worm has carved into the block and stands up inside it.
+press R 2
+wait 20
+press R 2
+wait 20
+press R 2
+wait 20
+press U 2
+wait 20
+press U 2
+wait 40
+moment carved

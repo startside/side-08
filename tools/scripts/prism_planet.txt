@@ -1,0 +1,17 @@
+# Prism Planet (30 fps): the first room, a fall and a return, the pause menu.
+# The cart lives outside the repo (carts:Prism Planet.p8.png). In side-08 today
+# it stops on load (peek and chr capped at 8192 values) and, past that, draws
+# black (nested one-line ifs); the instructions say what a person sees in the embed.
+#: Start the cart and wait two seconds, pressing nothing: the first room, "WELCOME! HAVE FUN / C+C: DOUBLE JUMP / HOLD X: SPIN", a grid of blue squares in the middle, red liquid at the bottom left and right, the player on a small ledge at the left by a yellow ball.
+at 120
+moment title
+#: Hold right for a second and a half, then let go and wait two seconds: the player falls into the red pool and comes back on the ledge.
+hold R
+wait 90
+release
+wait 120
+moment back_on_ledge
+#: Press Enter (the pause menu) and wait a second: PICO-8's own menu over the room ("CONTINUE", "RESET CART").
+press M
+wait 60
+moment pause_menu

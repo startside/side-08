@@ -1,0 +1,23 @@
+# Moss Moss (30 fps): the first room, moss on its floor, the pause menu.
+# The cart lives outside the repo (carts:moss_moss.p8.png). In side-08 today
+# the moss prince doesn't move (a core bug: nested one-line ifs); the
+# instructions say what a person sees in the embed.
+#: Start the cart and wait four seconds, pressing nothing: a round room of pink bricks with two square windows, the green moss prince standing on its floor, "[C] JUMP [X] DASH" and "COLORBLIND OPTION IN PAUSE MENU".
+at 120
+moment title
+#: Hold right until the prince stops against the right wall (two seconds is plenty), then let go and wait a second: moss grows on the floor where the prince walked.
+hold R
+wait 120
+release
+wait 30
+moment right_wall
+#: Hold left until the prince stops against the left wall (three seconds), let go and wait two seconds: moss along the whole floor.
+hold L
+wait 180
+release
+wait 46
+moment floor_mossed
+#: Press Enter (the pause menu) and wait a second: PICO-8's own menu over the room, with "colorblind: off" among its items.
+press M
+wait 30
+moment pause_menu
