@@ -123,6 +123,11 @@ from `stat(31)` doesn't get it on side-08: listed under the handoff's known diff
 No key filter for the host for now: Tab was the only key they needed, and a page can already stop a key in the
 capture phase before `runtime.js` sees it. We add one if a second case comes.
 
+## 7. The handoff
+
+The handoff's "Not done" list says to start from `camille-405-pico8`; that branch is merged. The line becomes "Start
+from Startside's `main` (WIDGET-142's widget, merged)". Done by the lead, now.
+
 ## 8. `ready` rejects when the player can't start
 
 Asked in the widget team's second round: their widget showed a blank screen because `ready` resolved with
@@ -135,11 +140,6 @@ instantiate, `side08_init()` fails), `start()` says so in `system_messages` and 
 first cart that isn't a cart, or a URL that can't be read, is still said in `system_messages` and the runtime runs
 with no cart, ready for `load()`; a `beforeFirstStep` hook that fails still doesn't block. The header's description
 of `ready` changes to match.
-
-## 7. The handoff
-
-The handoff's "Not done" list says to start from `camille-405-pico8`; that branch is merged. The line becomes "Start
-from Startside's `main` (WIDGET-142's widget, merged)". Done by the lead, now.
 
 ## Who builds it
 
