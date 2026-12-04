@@ -16,6 +16,8 @@
 #   make page-proof builds the Node module, runs platform/web/test/page-proof.mjs
 #   make audio-proof builds the Node module, runs platform/web/test/audio-proof.mjs
 #                   (audio.js and worklet.js on runtime.js, a fake audio output)
+#   make saves-proof builds the Node module and the page, runs
+#                   platform/web/test/saves-proof.mjs (saves.js, agent G)
 #
 # Emscripten: `source ~/emsdk/emsdk_env.sh` first (em++ on the PATH).
 
@@ -63,7 +65,7 @@ NATIVE_OBJS := $(call obj,native,$(SRCS))
 WASM_OBJS   := $(call obj,wasm,$(SRCS))
 DRIVER_OBJ  := $(call obj,native,$(WEB)/test/native.cpp)
 
-.PHONY: all wasm single node native proof page page-proof audio-proof clean
+.PHONY: all wasm single node native proof page page-proof audio-proof saves-proof clean
 
 all: wasm single node native
 
@@ -102,6 +104,7 @@ proof: all
 
 # The page (agent D): copied next to the builds, so dist/ serves as it is.
 PAGE_FILES := runtime.js audio.js worklet.js shell.html frame.html
+PAGE_FILES += saves.js
 WOODWORM   ?= $(HOME)/Downloads/woodworm.p8.png
 
 page: wasm single $(addprefix $(DIST)/,$(PAGE_FILES))
@@ -132,6 +135,14 @@ page-proof: node
 
 audio-proof: node
 	node $(WEB)/test/audio-proof.mjs
+
+# Saves (agent G).
+$(DIST)/saves.js: $(WEB)/saves.js
+	@mkdir -p $(DIST)
+	cp $< $@
+
+saves-proof: node page
+	node $(WEB)/test/saves-proof.mjs
 
 clean:
 	rm -rf $(BUILD) $(DIST)
