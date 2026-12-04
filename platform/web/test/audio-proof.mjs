@@ -239,6 +239,7 @@ async function makePage(opts = {}) {
     Module: { canvas, side08Cart: MUSICTEST, print: () => {}, printErr: () => {} },
     pico8_state: {},
     ...(audio ? audio.globals : {}),
+    ...(opts.globals || {}),
   };
   if (!opts.noBlob) {
     let n = 0;
@@ -674,6 +675,105 @@ scenario('a cart change or reset flushes the queue: the old sound stops at once'
   check(ok && page.audio.proc.count === 0 && page.audio.proc.played === sent2, `load(): flushed too (queue ${page.audio.proc.count})`);
   page.run(2);
   check(page.stats.dry === 0, `dry ${page.stats.dry}`);
+});
+
+// A wasm trap as runtime.js tells one: a RuntimeError (by constructor name, any realm).
+class RuntimeError extends Error {}
+
+// Counts side08_audio_fill calls made while rt.crashed.
+function countFills(page) {
+  const m = page.m;
+  const real = m._side08_audio_fill;
+  const c = { all: 0, crashed: 0 };
+  m._side08_audio_fill = (n) => {
+    c.all++;
+    if (page.rt.crashed) c.crashed++;
+    return real(n);
+  };
+  return c;
+}
+
+scenario('a trap (rt.crashed) with the output running: no side08_audio_fill while crashed, the worklet told idle; reset plays again', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(3);
+  const fills = countFills(page);
+  const m = page.m;
+  const real = m._side08_step;
+  m._side08_step = () => {
+    throw new RuntimeError('unreachable (test)');
+  };
+  page.run(0.1);
+  m._side08_step = real;
+  check(page.rt.crashed === true, 'the step trapped: rt.crashed');
+  const a = page.stats.pulled;
+  page.run(3);
+  let s = page.stats;
+  check(fills.crashed === 0 && s.pulled === a, `crashed 3 s: side08_audio_fill called ${fills.crashed} times, nothing pulled`);
+  check(s.dry === 0 && s.dryIdle === 1 && s.queuedMs < 1, `the worklet played out its queue, told idle: dry ${s.dry}, dryIdle ${s.dryIdle}, queue ${s.queuedMs.toFixed(1)} ms`);
+  page.context.Module.pico8Reset();
+  page.run(2);
+  s = page.stats;
+  const q = page.audio.queue.slice(-100).map((n) => (n * 1000) / RATE);
+  check(!page.rt.crashed && s.mode === 'output' && s.dry === 0 && Math.min(...q) >= 75 && fills.all > 0, `pico8Reset(): pulling again (mode ${s.mode}, queue ${Math.min(...q).toFixed(1)} to ${Math.max(...q).toFixed(1)} ms, dry ${s.dry})`);
+});
+
+scenario('a trap in an afterStep hook before ours: the step\'s sound is not pulled; load() plays again', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(2);
+  const fills = countFills(page);
+  let armed = true;
+  page.context.side08Hooks.afterStep.unshift(() => {
+    if (armed) {
+      armed = false;
+      throw new RuntimeError('unreachable in a hook (test)');
+    }
+  });
+  page.run(2);
+  check(page.rt.crashed === true && fills.crashed === 0, `the hook trapped: rt.crashed; side08_audio_fill while crashed: ${fills.crashed}`);
+  check(page.stats.dry === 0 && page.stats.dryIdle === 1, `dry ${page.stats.dry}, dryIdle ${page.stats.dryIdle}`);
+  await page.rt.load(MUSICTEST);
+  page.run(2);
+  check(!page.rt.crashed && page.stats.mode === 'output' && page.stats.dry === 0 && fills.all > 0, `load(): mode ${page.stats.mode}, dry ${page.stats.dry}`);
+});
+
+scenario("offscreen (hidden 'offscreen'): idle as hidden; back in view, one refill, no burst", async (check) => {
+  const observers = [];
+  class FakeIO {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = new Set();
+      observers.push(this);
+    }
+    observe(t) {
+      this.targets.add(t);
+    }
+    unobserve(t) {
+      this.targets.delete(t);
+    }
+  }
+  const page = await makePage({ audio: { sampleRate: 48000 }, globals: { IntersectionObserver: FakeIO } });
+  const canvas = page.context.Module.canvas;
+  const show = (inView) => observers.forEach((io) => io.targets.has(canvas) && io.cb([{ target: canvas, isIntersecting: inView }], io));
+  show(true);
+  await page.gesture();
+  page.run(3);
+  const n0 = page.note();
+  const a = page.stats.pulled;
+  show(false); // runtime.js: hidden('offscreen')
+  page.advance(10000); // Chrome gives an offscreen frame no animation frames
+  let s = page.stats;
+  check(s.pulled === a && page.note() === n0, `offscreen 10 s: nothing pulled, stat(50) stays ${n0}`);
+  check(s.dry === 0 && s.dryIdle === 1, `the queue drained, told idle: dry ${s.dry}, dryIdle ${s.dryIdle}`);
+  page.frame(1000 / 60); // the first frame back runs before the observer reports
+  show(true);
+  const back = page.stats.pulled - a;
+  check(back <= 2205 + 368, `back: ${back} pulled in the first frame (not 10 s)`);
+  page.run(3);
+  s = page.stats;
+  const q = page.audio.queue.slice(-300).map((n) => (n * 1000) / RATE);
+  check(s.dry === 0 && Math.min(...q) >= 75, `then the queue ${Math.min(...q).toFixed(1)} to ${Math.max(...q).toFixed(1)} ms, dry ${s.dry}`);
 });
 
 scenario('a crashed step, then load(): the first step pulls one step\'s worth, not the time stopped', async (check) => {
