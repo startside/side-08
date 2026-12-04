@@ -95,7 +95,7 @@ Your points, answered as `docs/plans/widget-feedback.md` plans them. All landed 
 | # | You asked | What side-08 now does | What you can remove |
 | --- | --- | --- | --- |
 | 1 | The host decides when the player starts | `Module.side08Start = 'held'` (set before `runtime.js` runs): the globals, `side08Runtime` and the page API, and nothing else. No wasm compiled or run, no listener, no animation frame, until `side08Runtime.begin(cart)`, which returns `ready`. Once begun, `begin(cart)` is a `load(cart)`. `Module.side08Cart` and `_cartdat` are ignored when held. | `startside-setup.js` |
-| 2 | A real stop | `side08Runtime.suspend()` / `resume()`: no animation frame, no step, no drawing; the cart's state kept, not paused, no menu drawn; held buttons released. `pico8_state.side08_suspended` is 1. On resume the time away is dropped, not caught up. Hooks `suspend(rt)` / `resume(rt)`, in pairs. A suspend made while held reaches the hooks at `begin()`. Sound: our `AudioContext` suspended and resumed, nothing pulled while suspended, the sound's own frame loop stopped; a resume the browser refuses is said in `system_messages`, and the sound comes back at the next gesture. Saves: every waiting save written at suspend. | Your own pause-behind-the-cover logic |
+| 2 | A real stop | `side08Runtime.suspend()` / `resume()`: no animation frame, no step, no drawing (except, once, a change the page made just before: `load()`, `pico8Reset()`, `pico8SetPaused()`); the cart's state kept, not paused, no menu drawn; held buttons released. `pico8_state.side08_suspended` is 1. On resume the time away is dropped, not caught up. Hooks `suspend(rt)` / `resume(rt)`, in pairs. A suspend made while held reaches the hooks at `begin()`. Sound: our `AudioContext` suspended and resumed, nothing pulled while suspended, the sound's own frame loop stopped; a resume the browser refuses is said in `system_messages`, and the sound comes back at the next gesture. Saves: every waiting save written at suspend. | Your own pause-behind-the-cover logic |
 | 3 | Cancel a pending start | The newest `load()`/`begin()` wins. An older call loads nothing and resolves `false`, and a first cart still downloading is aborted at once. `load(cart, { signal })` takes an `AbortSignal`: aborted before the bytes load, it rejects with an `AbortError`. To eject, call `suspend()` and hide the canvas: there is no unload. | Your guard against a stale `ready` |
 | 4 | Carts as base64 | `{ base64: '…' }` is a cart wherever one is taken: `Module.side08Cart`, `begin()`, `load()`. A plain string is still a URL. `frame.html` inlines its cart this way. | Your own base64 decoding |
 | 5 | What the host's storage must guarantee | `saves.js`'s header: `getAll()` returns every key any `put()` wrote, from every copy of the widget. Keep one record per key and list the saves by reading the records, never through a shared list of keys that each copy reads, changes and writes back (two copies lose a key). The last `put()` wins, a whole text at a time. | Your shared key list, if you have one |
@@ -111,6 +111,19 @@ Your points, answered as `docs/plans/widget-feedback.md` plans them. All landed 
 - `menuitem()` takes PICO-8's button mask in the index's high byte (Prism Planet's "MUTE MUSIC" shows), and a label
   without a callback keeps the callback.
 
+**The pause menu: OPTIONS, QUIT and FULLSCREEN.** The menu is now drawn as PICO-8's web player draws it: CONTINUE,
+the cart's items, OPTIONS, RESET CART, and, as the PICO-8 app has it, QUIT. OPTIONS holds SOUND, VOLUME (8 steps),
+FULLSCREEN (as in the app), CONTROLS and BACK.
+- **QUIT and FULLSCREEN are yours.** They show only when your page says it handles them:
+  `Module.side08Quit = true`, `Module.side08Fullscreen = true`. Choosing them calls the hooks `quit(rt)` and
+  `fullscreen(rt)`, and the core does nothing else. QUIT is your eject (`frame.html`: `pico8SetPaused(0)`, then
+  `suspend()`, and ▶ shown). Tell the menu what FULLSCREEN shows with `side08Runtime.setFullscreen(on)`; by default
+  it follows `document.fullscreenElement`.
+- **The sound is one setting.** The menu's SOUND and VOLUME and the page's `pico8ToggleSound()` change the same
+  state: `pico8_state.side08_sound` (0/1), `side08_volume` (0 to 8), and `sound_volume` (`volume × 32` when on).
+  The `sound` hook is called when the menu changes them. Show your sound button from `side08_sound`.
+- **CONTROLS** shows the keys, and the number of gamepads from `pico8_gamepads.count`.
+
 **The sound, and the checks in a browser:**
 - **The ▶ click and the sound.** `begin()` now calls a `begin` hook synchronously, before
   anything is loaded, and `audio.js` makes and resumes its sound there, inside your ▶ click. Nothing plays until the
@@ -120,7 +133,7 @@ Your points, answered as `docs/plans/widget-feedback.md` plans them. All landed 
   page on localhost, a held page asked no animation frame, fetched no wasm and made no sound for 2 s. A real ▶ click:
   the sound context was running when `begin()` returned, before the module existed, and the cart ran at 60 steps a
   second. `suspend()`: no frame, no step, sound suspended for 2 s; `resume()`: 60 steps a second and the sound running
-  again. Ejected while starting (`begin()`, then `suspend()` at once): the module was made but nothing stepped or drew,
+  again. Ejected while starting (`begin()`, then `suspend()` at once): the module was made but nothing stepped,
   until `resume()`. Tab from the focused game moved focus to the next control, not prevented, and Woodworm kept
   running. Nothing said in `system_messages` in any of them. `frame.html?held=1` (the sandboxed frame) began on ▶
   as well; its sound state can't be read from outside the frame, so the sound checks used a same-origin page.
@@ -177,16 +190,18 @@ In Chrome, in `frame.html` (opaque origin, no storage):
   from each author's PICO-8 export on itch.io, taken by `tools/itch-shots.js` (December 4, 2026; PICO-8 0.2.7):
   - Woodworm: the same as side-08 from the shelf on (0 pixels); the title and the note differ only in the jar's
     random sawdust.
-  - Moss Moss: only stars and the moss's growth differ, as the timing does. The pause menu lacks OPTIONS (below).
+  - Moss Moss: only stars and the moss's growth differ, as the timing does.
   - Prism Planet: its "MUTE MUSIC" item was missing from side-08's pause menu: `menuitem(770, ...)` carries a button
     mask in its high byte, which side-08 refused. Fixed, as PICO-8 0.2.7 does it in the itch export: the high byte
     lists buttons that don't run the item (0x300: left and right), and a label without a callback keeps the
     callback (Moss Moss relies on it). The yellow ball is in another place from the title on: not yet explained.
 - **Known differences:**
   - Two taps within one step (1/60 s) count as one press.
-  - Woodworm's colours behind the pause menu have not been compared with the official player.
-  - PICO-8 0.2.7's pause menu has an OPTIONS item (SOUND, VOLUME, CONTROLS, BACK) that side-08's doesn't: the
-    player's own settings, which belong to the page or the widget. Every pause menu picture differs by that line.
+  - The pause menu: matched to PICO-8's web player pixel for pixel (Moss Moss's itch.io export, December 4, 2026),
+    OPTIONS included. Guessed, not observed: the colour of a held key on CONTROLS, the darkening of colours the
+    references don't show, BACK selecting OPTIONS, the menu reopening on CONTINUE. CONTROLS doesn't draw the web
+    player's mouse arrow. A FULLSCREEN chosen with a gamepad can't enter full screen (browsers want a key, click or
+    tap); with the keyboard it can.
   - A menu item's mask is checked against PICO-8 only for left and right (0x100, 0x200). Not observed: a mask on
     O or X (side-08 then neither runs the item nor closes the menu), and an item relabelled without the mask
     (side-08 drops the mask; Prism Planet relabels with it, Moss Moss's item has none).
