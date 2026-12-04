@@ -1,0 +1,455 @@
+// runtime.js's proof, in Node: the page API on a fake page with a clock it is
+// handed (performance.now and requestAnimationFrame are the test's).
+//
+//   node platform/web/test/page-proof.mjs      (make -C platform/web page-proof)
+//
+// Each scenario runs runtime.js in a fresh vm context: a minimal DOM (document,
+// window events, a canvas whose 2D context keeps what putImageData drew) and a
+// fresh side08.node.js instance. Exits 1 on any failure.
+
+import { createRequire } from 'node:module';
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fnv1a } from './driver.mjs';
+import { romFromPng } from './page-cartjs.mjs';
+
+const require = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const web = path.resolve(here, '..');
+const root = path.resolve(web, '../..');
+const createSide08 = require(path.join(web, 'dist', 'side08.node.js'));
+const runtimeSrc = readFileSync(path.join(web, 'runtime.js'), 'utf8');
+const cart = (name) => new Uint8Array(readFileSync(path.join(root, 'test/carts', name)));
+const WOODWORM = path.join(os.homedir(), 'Downloads/woodworm.p8.png');
+
+// --- the fake page -----------------------------------------------------------
+
+function makePage({ globals = {}, hooks } = {}) {
+  const clock = { t: 1000 };
+  let rafQueue = [];
+  const listeners = {};
+  const on = (target) => (type, fn) => ((listeners[target + type] ||= []).push(fn));
+  const fire = (target, type, e = {}) => {
+    const ev = { type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, target: null, ...e };
+    for (const fn of listeners[target + type] || []) fn(ev);
+    return ev;
+  };
+
+  const canvas = {
+    tagName: 'CANVAS',
+    width: 300,
+    height: 150,
+    style: {},
+    puts: 0,
+    pixels: null,
+    addEventListener: on('canvas:'),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 512, height: 512 }),
+    getContext: () => ({
+      createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: (img) => {
+        canvas.puts++;
+        canvas.pixels = Uint8Array.from(img.data);
+      },
+    }),
+  };
+  const document = {
+    hidden: false,
+    hasFocus: () => true,
+    querySelector: (s) => (s === 'canvas' ? canvas : null),
+    addEventListener: on('doc:'),
+  };
+  const context = {
+    console,
+    document,
+    performance: { now: () => clock.t },
+    requestAnimationFrame: (fn) => rafQueue.push(fn),
+    addEventListener: on('win:'),
+    fetch: async () => {
+      throw new Error('no fetch in the proof');
+    },
+    createSide08,
+    Module: { canvas, print: () => {}, printErr: () => {} },
+    ...globals,
+  };
+  if (hooks) context.side08Hooks = hooks;
+  vm.createContext(context);
+  vm.runInContext(runtimeSrc, context, { filename: 'runtime.js' });
+
+  const page = {
+    context,
+    canvas,
+    document,
+    clock,
+    rt: context.side08Runtime,
+    get m() {
+      return context.side08Runtime.module;
+    },
+    // One animation frame, `ms` after the last.
+    frame(ms) {
+      clock.t += ms;
+      const q = rafQueue;
+      rafQueue = [];
+      for (const fn of q) fn(clock.t);
+    },
+    // `seconds` of a display at `hz` (jitter: +-ms per frame, deterministic).
+    run(seconds, hz = 60, jitter = 0) {
+      const n = Math.round(seconds * hz);
+      let drift = 0;
+      for (let i = 0; i < n; i++) {
+        const j = jitter ? (i % 2 ? jitter : -jitter) : 0;
+        page.frame(1000 / hz + j - drift);
+        drift = j;
+      }
+    },
+    key: (type, code, key = '') => fire('doc:', type, { code, key, target: document.body }),
+    mouse: (type, x, y, buttons) => fire('canvas:', type, { clientX: x, clientY: y, buttons }),
+    fire,
+    canvasHash: () => fnv1a(canvas.pixels),
+    colours() {
+      const s = new Set();
+      for (let i = 0; i < canvas.pixels.length; i += 4) s.add((canvas.pixels[i] << 16) | (canvas.pixels[i + 1] << 8) | canvas.pixels[i + 2]);
+      return s.size;
+    },
+    frameHash: () => (page.m._side08_frame_hash() >>> 0).toString(16).padStart(8, '0'),
+  };
+  return page;
+}
+
+// A page whose cart is `src` (Module.side08Cart) or the export's globals.
+async function startPage(opts = {}) {
+  const globals = { ...(opts.globals || {}) };
+  const page = makePage({ globals, hooks: opts.hooks });
+  if (opts.cart !== undefined) page.context.Module.side08Cart = opts.cart;
+  await page.rt.ready;
+  return page;
+}
+
+// A hook that seeds the cart before its first step: runs are reproducible.
+const seeded = (seed = 0x10000) => ({ beforeFirstStep: [(rt) => rt.module._side08_set_seed(seed)] });
+
+// --- scenarios -------------------------------------------------------------------
+
+const scenarios = [];
+const scenario = (name, fn) => scenarios.push({ name, fn });
+
+for (const [hz, jitter] of [[50, 0], [60, 0], [120, 0], [60, 1.5], [59.94, 0], [144, 0], [30, 0]]) {
+  scenario(`loop: 60 steps a second at ${hz} Hz${jitter ? ` (jitter +-${jitter} ms)` : ''} over 10 s`, async (check) => {
+    const page = await startPage({ cart: cart('seedtest.p8') });
+    const per = [];
+    for (let s = 0; s < 10; s++) {
+      const before = page.rt.steps;
+      page.run(1, hz, jitter);
+      per.push(page.rt.steps - before);
+    }
+    const total = page.rt.steps;
+    const expected = Math.round(((page.clock.t - 1000) * 60) / 1000);
+    check(Math.abs(total - expected) <= 1, `${total} steps in ${((page.clock.t - 1000) / 1000).toFixed(3)} s (expected ${expected} +-1); per second: ${per.join(' ')}`);
+    check(per.every((n) => Math.abs(n - 60) <= 1), 'each second 60 +-1');
+    check(page.context.pico8_state.frame_number === page.m._side08_frame_count() && page.m._side08_frame_count() === total, `pico8_state.frame_number = ${page.context.pico8_state.frame_number}`);
+    check(page.canvas.puts > 0 && page.canvasHash() === fnv1a(page.m.HEAPU8.subarray(page.m._side08_frame_rgba(), page.m._side08_frame_rgba() + 65536)), `drawn ${page.canvas.puts} times; the canvas shows the last frame`);
+  });
+}
+
+scenario('loop: a 5 s stall runs at most 8 steps, then 60 a second again', async (check) => {
+  const page = await startPage({ cart: cart('seedtest.p8') });
+  page.run(1);
+  const a = page.rt.steps;
+  page.frame(5000);
+  const stall = page.rt.steps - a;
+  check(stall <= 8 && stall > 0, `${stall} steps for the 5 s frame (cap 8)`);
+  const b = page.rt.steps;
+  page.run(2);
+  check(Math.abs(page.rt.steps - b - 120) <= 1, `then ${page.rt.steps - b} steps in 2 s`);
+});
+
+scenario('loop: draws only when a step drew (30 fps cart at 120 Hz)', async (check) => {
+  const page = await startPage({ cart: cart('inputtest.p8') });
+  page.run(1, 120);
+  const puts = page.canvas.puts;
+  check(puts >= 29 && puts <= 32, `${puts} draws in 1 s for a 30 fps cart over 60 steps and 120 frames`);
+});
+
+scenario('input: pico8_buttons held bits reach the cart; a press between two steps counts once', async (check) => {
+  const page = await startPage({ cart: cart('inputtest.p8') });
+  const gpio = page.context.pico8_gpio;
+  const btn = page.context.pico8_buttons;
+  page.run(0.5);
+  btn[0] = 0x10; // O held, less than btnp's repeat delay (15 updates)
+  page.run(0.3);
+  btn[0] = 0;
+  page.run(0.2);
+  check(gpio[0] === 1, `O pressed once: pin 0 = ${gpio[0]}`);
+  check(gpio[15] >= 8 && gpio[15] <= 10, `btn(4) held for about 9 updates: pin 15 = ${gpio[15]}`);
+  // keyboard: X by its keys, press and release inside one animation frame
+  for (const code of ['KeyX', 'KeyV', 'KeyM']) {
+    page.frame(5);
+    const e = page.key('keydown', code);
+    page.key('keyup', code);
+    check(e.defaultPrevented, `${code} taken`);
+    page.run(0.1);
+  }
+  check(gpio[1] === 3, `X, V, M each read once: pin 1 = ${gpio[1]}`);
+  page.key('keydown', 'KeyZ');
+  page.run(0.1);
+  page.key('keyup', 'KeyZ');
+  page.key('keydown', 'KeyC');
+  page.key('keyup', 'KeyC');
+  page.run(0.1);
+  check(gpio[0] === 3, `Z and C: pin 0 = ${gpio[0]}`);
+  const other = page.key('keydown', 'KeyQ', 'q'); // inputtest is a devkit cart: every key is typed
+  check(other.defaultPrevented, 'devkit cart: Q taken (typed)');
+});
+
+scenario('input: typed keys (devkit) and the mouse on the canvas', async (check) => {
+  const page = await startPage({ cart: cart('inputtest.p8') });
+  const gpio = page.context.pico8_gpio;
+  page.run(0.5);
+  page.key('keydown', 'KeyA', 'a');
+  page.key('keyup', 'KeyA', 'a');
+  page.run(0.1);
+  page.key('keydown', 'Backspace', 'Backspace');
+  page.run(0.1);
+  const mod = page.key('keydown', 'KeyR', 'r');
+  const f = { ...page.fire('doc:', 'keydown', { code: 'KeyR', key: 'r', metaKey: true }) };
+  page.run(0.1);
+  check(gpio[0x0e] === 3 && gpio[0x10] === 97 && gpio[0x11] === 8 && gpio[0x12] === 114, `typed a, backspace, r: count ${gpio[0x0e]}, ords ${gpio[0x10]} ${gpio[0x11]} ${gpio[0x12]}`);
+  check(mod.defaultPrevented && !f.defaultPrevented, 'Cmd+R left to the browser');
+  page.mouse('mousemove', 256, 128, 0);
+  page.mouse('mousedown', 256, 128, 1);
+  page.run(0.1);
+  page.mouse('mouseup', 256, 128, 0);
+  page.run(0.1);
+  check(gpio[0x0a] === 64 && gpio[0x0b] === 32, `mouse at 64,32: pins ${gpio[0x0a]},${gpio[0x0b]}`);
+  check((gpio[0x0c] & 1) === 1, `left button seen: pin 12 = ${gpio[0x0c]}`);
+  check(page.context.pico8_mouse.join() === '64,32,0', `pico8_mouse = ${page.context.pico8_mouse.join()}`);
+});
+
+scenario('input: a non-devkit cart leaves other keys to the page', async (check) => {
+  const page = await startPage({ cart: cart('seedtest.p8') });
+  page.run(0.2);
+  check(!page.key('keydown', 'KeyQ', 'q').defaultPrevented, 'Q not taken');
+  check(!page.key('keydown', 'Tab', 'Tab').defaultPrevented, 'Tab not taken');
+  check(page.key('keydown', 'ArrowUp', 'ArrowUp').defaultPrevented, 'arrows taken');
+});
+
+scenario('pause: the menu bit pauses once; Enter and P; pico8SetPaused / TogglePaused', async (check) => {
+  const page = await startPage({ cart: cart('inputtest.p8') });
+  const st = page.context.pico8_state;
+  const M = page.context.Module;
+  const btn = page.context.pico8_buttons;
+  page.run(0.5);
+  btn[0] = 0x40;
+  page.run(1);
+  check(st.is_paused === 1, `menu bit held 1 s: paused once (${st.is_paused})`);
+  btn[0] = 0;
+  page.run(0.2);
+  btn[0] = 0x40;
+  page.run(0.2);
+  btn[0] = 0;
+  page.run(0.2);
+  check(st.is_paused === 0, `pressed again: closed (${st.is_paused})`);
+  page.key('keydown', 'Enter', 'Enter');
+  page.run(0.2);
+  page.key('keyup', 'Enter', 'Enter');
+  check(st.is_paused === 1, 'Enter opens');
+  page.key('keydown', 'KeyP', 'p');
+  page.key('keyup', 'KeyP', 'p');
+  page.run(0.2);
+  check(st.is_paused === 0, 'P closes');
+  M.pico8SetPaused(true);
+  check(st.is_paused === 1, 'pico8SetPaused(true): paused at once');
+  M.pico8SetPaused(true);
+  page.run(0.1);
+  check(st.is_paused === 1, 'pico8SetPaused(true) again: still paused');
+  M.pico8SetPaused(false);
+  check(st.is_paused === 0, 'pico8SetPaused(false): closed at once');
+  M.pico8TogglePaused();
+  check(st.is_paused === 1, 'pico8TogglePaused: open');
+  page.context.pico8TogglePaused();
+  check(st.is_paused === 0, 'the global pico8TogglePaused: closed');
+  // page -> cart pins: pin 8 = 1 makes inputtest suppress the pause once
+  page.context.pico8_gpio[8] = 1;
+  page.run(0.1);
+  M.pico8SetPaused(1);
+  check(st.is_paused === 0, 'pico8_gpio[8] = 1 reached the cart: the pause is refused once');
+  page.context.pico8_gpio[8] = 0;
+  page.run(0.1);
+  M.pico8SetPaused(1);
+  check(st.is_paused === 1, 'then opens');
+  M.pico8SetPaused(0);
+  // pause from the page drops a pending menu press
+  page.frame(1);
+  page.key('keydown', 'Enter', 'Enter'); // given to the core at once, acted on at the next step
+  M.pico8SetPaused(0);
+  page.run(0.2);
+  page.key('keyup', 'Enter', 'Enter');
+  check(st.is_paused === 0, "the page's pico8SetPaused(0) wins over a pending menu press");
+});
+
+scenario('reset: pico8Reset restarts from the kept bytes; frame_number follows', async (check) => {
+  const page = await startPage({ cart: cart('inputtest.p8'), hooks: seeded() });
+  const st = page.context.pico8_state;
+  page.run(2);
+  check(Math.abs(st.frame_number - 120) <= 1, `frame_number ${st.frame_number} after 2 s`);
+  page.context.pico8_buttons[0] = 0x10;
+  page.run(0.2);
+  page.context.pico8_buttons[0] = 0;
+  page.run(0.2);
+  check(page.context.pico8_gpio[0] === 1, 'one O press counted');
+  page.context.Module.pico8Reset();
+  check(st.frame_number === 0, 'frame_number 0 right after pico8Reset');
+  page.run(1);
+  check(Math.abs(st.frame_number - 60) <= 1, `frame_number ${st.frame_number} 1 s after`);
+  check(page.context.pico8_gpio[0] === 0, 'the cart started again: its count is 0');
+  page.context.Module.pico8Reset();
+  page.run(0.5);
+  check(Math.abs(st.frame_number - 30) <= 1 && st.side08_start_screen === 0, 'reset twice');
+});
+
+scenario('cart: _cartdat (an export ROM, 32,768 bytes) draws as its .p8', async (check) => {
+  const rom = Array.from(cart('seedtest.rom'));
+  const a = await startPage({ globals: { _cartname: ['seedtest.p8'], _cartdat: rom }, hooks: seeded() });
+  a.run(1);
+  const b = await startPage({ cart: cart('seedtest.p8'), hooks: seeded() });
+  b.run(1);
+  check(a.rt.steps === b.rt.steps, `same steps (${a.rt.steps})`);
+  check(a.canvasHash() === b.canvasHash(), `same canvas ${a.canvasHash()}`);
+  check(a.colours() >= 5, `${a.colours()} colours on the canvas`);
+  check(a.canvas.width === 128 && a.canvas.style.imageRendering === 'pixelated', 'canvas 128x128, pixelated');
+  const c = await startPage({ globals: { _cartname: ['seedtest.p8', 'other.p8'], _cartdat: [...rom, ...Array(5000).fill(7)] }, hooks: seeded() });
+  c.run(1);
+  check(c.canvasHash() === b.canvasHash(), '_cartdat longer than 32,768 bytes: the first 32,768 are the ROM');
+});
+
+// cartparsetest has no loop (its code is a=1): its sprites show it loaded.
+const pngs = [['cartparsetest.p8.png', cart('cartparsetest.p8.png')], ['test_legacypng_cart.p8.png', cart('test_legacypng_cart.p8.png')]];
+if (existsSync(WOODWORM)) pngs.push(['woodworm.p8.png', new Uint8Array(readFileSync(WOODWORM))]);
+for (const [name, bytes] of pngs) {
+  scenario(`cart: ${name} as bytes, and as its ROM in _cartdat`, async (check) => {
+    const a = await startPage({ cart: bytes, hooks: seeded() });
+    a.run(3);
+    check(a.context.pico8_state.side08_start_screen === 0, `running (start screen ${a.context.pico8_state.side08_start_screen} ${a.context.pico8_state.side08_error})`);
+    const h = a.m.HEAPU8, ram = a.m._side08_ram();
+    if (name === 'cartparsetest.p8.png') check(h[ram] === 0xff && h[ram + 1] === 0x01, `its sprites in memory: ${h[ram].toString(16)} ${h[ram + 1].toString(16)}`);
+    else check(a.canvas.puts > 0 && a.colours() >= 2, `drawn ${a.canvas.puts} times, ${a.colours()} colours, canvas ${a.canvasHash()}`);
+    const b = await startPage({ globals: { _cartname: [name], _cartdat: Array.from(romFromPng(bytes)) }, hooks: seeded() });
+    b.run(3);
+    check(b.canvasHash() === a.canvasHash() && a.rt.steps === b.rt.steps, `the ROM from the PNG draws the same (${b.canvasHash()})`);
+  });
+}
+
+scenario('cart: none at first, then side08Runtime.load(bytes)', async (check) => {
+  const page = await startPage();
+  page.run(0.5);
+  check(page.rt.steps === 0 && page.canvas.puts === 0, 'no cart: no step, no draw');
+  check(await page.rt.load(cart('seedtest.p8')), 'load() true');
+  page.run(0.5);
+  check(Math.abs(page.rt.steps - 30) <= 1 && page.canvas.puts > 0, `then ${page.rt.steps} steps, drawn`);
+  check((await page.rt.load(new TextEncoder().encode('not a cart'))) === false, 'load() of junk: false, the cart keeps running');
+  page.run(0.2);
+  check(page.context.pico8_state.side08_start_screen === 0, 'still running');
+});
+
+scenario('hooks: beforeFirstStep awaited, afterStep once a step, hidden on visibilitychange and pagehide', async (check) => {
+  let release;
+  const calls = { before: 0, after: 0, results: new Set(), hidden: [] };
+  const hooks = {
+    beforeFirstStep: [
+      () => {
+        calls.before++;
+        return new Promise((r) => (release = r));
+      },
+    ],
+    afterStep: [(rt, r) => (calls.after++, calls.results.add(r))],
+    hidden: [(rt, why) => calls.hidden.push(why)],
+  };
+  const page = makePage({ hooks });
+  page.context.Module.side08Cart = cart('seedtest.p8');
+  let ready = false;
+  page.rt.ready.then(() => (ready = true));
+  for (let i = 0; i < 50 && !release; i++) await new Promise((r) => setTimeout(r, 10));
+  check(calls.before === 1 && !!release, 'beforeFirstStep called once');
+  page.run(1);
+  check(page.rt.steps === 0 && calls.after === 0 && !ready, 'no step while it is pending');
+  release();
+  await page.rt.ready;
+  page.run(2);
+  check(calls.after === page.rt.steps && Math.abs(calls.after - 120) <= 1, `afterStep ${calls.after} times for ${page.rt.steps} steps`);
+  check([...calls.results].join() === '1', `results ${[...calls.results]}`);
+  page.document.hidden = true;
+  page.fire('doc:', 'visibilitychange');
+  page.document.hidden = false;
+  page.fire('doc:', 'visibilitychange');
+  page.fire('win:', 'pagehide');
+  check(calls.hidden.join() === 'visibilitychange,pagehide', `hidden: ${calls.hidden.join()}`);
+  // a hook pushed later is called too; a throwing hook doesn't stop the loop
+  let late = 0;
+  const err = console.error;
+  console.error = () => {};
+  page.context.side08Hooks.afterStep.push(() => late++, () => {
+    throw new Error('boom');
+  });
+  page.run(0.5);
+  console.error = err;
+  check(Math.abs(late - 30) <= 1, `a hook pushed later: ${late} calls`);
+  check(Math.abs(page.rt.steps - 150) <= 1, 'a throwing hook: the loop goes on');
+});
+
+scenario('sound: pico8ToggleSound flips sound_volume and calls the sound hooks', async (check) => {
+  const seen = [];
+  const page = await startPage({ cart: cart('seedtest.p8'), hooks: { sound: [(rt, v) => seen.push(v)] } });
+  const st = page.context.pico8_state;
+  check(st.sound_volume === 256, 'on at first');
+  page.context.Module.pico8ToggleSound();
+  page.context.pico8ToggleSound();
+  check(seen.join() === '0,256' && st.sound_volume === 256, `hook saw ${seen.join()}`);
+  for (const k of ['pico8ToggleControlMenu', 'pico8DragOver', 'pico8DragStop']) page.context.Module[k]();
+  check(true, 'the stubs are harmless');
+});
+
+scenario('error and shutdown: the start screen, pico8_state.system_messages', async (check) => {
+  const page = await startPage({ cart: cart('errortest.p8') });
+  const st = page.context.pico8_state;
+  page.run(0.5);
+  page.context.pico8_gpio[0] = 1; // the cart raises an error
+  page.run(0.5);
+  check(st.side08_start_screen === 1 && /attempt to index/.test(st.side08_error), `error: ${st.side08_error}`);
+  check(st.system_messages.length === 1 && st.system_messages[0].startsWith('cart error: '), `messages: ${JSON.stringify(st.system_messages)}`);
+  check(page.colours() >= 2, "fake-08's start screen drawn");
+  page.context.Module.pico8Reset();
+  page.run(0.5);
+  check(st.side08_start_screen === 0 && st.side08_error === '', 'reset: running again');
+  page.context.pico8_gpio[0] = 2; // extcmd("shutdown")
+  page.run(0.5);
+  check(st.shutdown_requested === 1 && st.side08_start_screen === 2 && st.system_messages[1] === 'cart shutdown', 'shutdown_requested');
+  page.context.Module.pico8Reset();
+  page.run(0.2);
+  check(st.shutdown_requested === 0, 'reset clears shutdown_requested');
+});
+
+// --- run ---------------------------------------------------------------------------
+
+let failed = 0;
+for (const s of scenarios) {
+  const lines = [];
+  let ok = true;
+  const check = (cond, what) => {
+    lines.push(`  ${cond ? 'ok  ' : 'FAIL'} ${what}`);
+    if (!cond) ok = false;
+  };
+  try {
+    await s.fn(check);
+  } catch (e) {
+    ok = false;
+    lines.push(`  FAIL threw: ${e.stack}`);
+  }
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${s.name}`);
+  for (const l of lines) console.log(l);
+}
+if (!existsSync(WOODWORM)) console.log(`(skipped: ${WOODWORM} not found)`);
+console.log(`\n${scenarios.length - failed}/${scenarios.length} scenarios passed`);
+process.exit(failed ? 1 : 0);
