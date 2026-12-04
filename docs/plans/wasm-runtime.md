@@ -296,3 +296,9 @@ them, and phase 5's tool drives the web player.
 - **The name and the notices.** "side-08", MIT kept, fake-08 and the projects it builds on credited, and the line
   fake-08 carries: not related to PICO-8 or Lexaloffle.
 - **Where it lives.** Local for now; a repository on GitHub when there is something to show.
+- **Splitting the fork from the page layer.** Later, along `platform/web/api.h`. The fork keeps the core, z8lua,
+  `api.h`/`api.cpp`/`webhost.cpp` and the native and wasm builds, and publishes versioned builds; a second
+  repository takes the JavaScript (`runtime.js`, `audio.js`, `saves.js`, `worklet.js`, the frames), their proofs and
+  `tools/`, pinned to a build (`git filter-repo` keeps their history). When: after the widget feedback's J and K
+  land, once `api.h` has gone a round unchanged, and when side-08 gets a remote. Until then `AGENTS.md` keeps core and
+  page-layer changes in separate commits.

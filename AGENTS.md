@@ -31,6 +31,13 @@ Code is committed and merged **without asking the user** (the user, December 4, 
 
 A failing proof, or a review finding the author can't settle, keeps the work off `main` and goes to the user.
 
+## Core and page layer, never in one commit
+
+The core (`source/`, `libs/`, `platform/web/api.h`, `api.cpp`, `webhost.cpp`, the native and wasm build rules) and the
+page layer (`platform/web/*.js`, the frames, `tools/`) change in separate commits, never one commit touching both.
+The core's commits are the ones that could go to fake-08, and the page layer is to move to a repository of its own
+(`docs/plans/wasm-runtime.md`, open choices).
+
 ## Still needs the user's yes
 
 - Pushing anywhere.
