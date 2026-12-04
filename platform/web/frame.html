@@ -95,14 +95,24 @@
       if (e.data.side08 === 'sound') Module.pico8ToggleSound();
       if (e.data.side08 === 'suspend') side08Runtime.suspend();
       if (e.data.side08 === 'resume') side08Runtime.resume();
-      if (e.data.side08 === 'begin') side08Runtime.begin(Module.side08Cart || (typeof _cartdat !== 'undefined' ? _cartdat : null));
+      if (e.data.side08 === 'begin') {
+        // The export's _cartdat may run past the ROM: its first 32,768 bytes
+        // are the ROM (as runtime.js cuts it for a first cart; begin() and
+        // load() take bytes whole, a .p8.png longer than that included).
+        var c = Module.side08Cart || (typeof _cartdat !== 'undefined' ? Array.prototype.slice.call(_cartdat, 0, 0x8000) : null);
+        // Once begun, begin() is a load(): its failure is said, not left unhandled.
+        Promise.resolve(side08Runtime.begin(c)).catch(function (err) { pico8_state.system_messages.push('frame: begin: ' + err); });
+      }
     });
+    // Begun: the module made and the loop started (ready resolved).
+    var begun = false;
+    side08Runtime.ready.then(function () { begun = true; }, function () {});
     document.addEventListener('mousedown', function () { window.focus(); });
     setInterval(function () {
       var s = pico8_state;
       parent.postMessage({ side08State: {
         is_paused: s.is_paused, frame_number: s.frame_number, sound_volume: s.sound_volume, side08_suspended: s.side08_suspended,
-        begun: !!side08Runtime.module,
+        begun: begun,
         side08_start_screen: s.side08_start_screen, system_messages: s.system_messages.slice(),
         steps: side08Runtime.steps,
         storage: (function () { try { return typeof localStorage.length; } catch (err) { return 'none (' + err.name + ')'; } })(),
@@ -192,7 +202,7 @@
   });
   function send(what) { frame.contentWindow.postMessage({ side08: what }, '*'); frame.focus(); }
   var suspendedNow = false;
-  document.getElementById('b-begin').onclick = function () { send('begin'); };
+  document.getElementById('b-begin').onclick = function () { this.hidden = true; send('begin'); };
   document.getElementById('b-suspend').onclick = function () { send(suspendedNow ? 'resume' : 'suspend'); };
   document.getElementById('b-reset').onclick = function () { send('reset'); };
   document.getElementById('b-pause').onclick = function () { send('pause'); };
