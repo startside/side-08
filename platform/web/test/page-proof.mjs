@@ -1340,6 +1340,36 @@ scenario('held: the begin hook, once, synchronously inside the first begin(), be
   });
 });
 
+scenario('init failing: rt.module stays unset (held and auto), ready rejects as before, nothing calls into that module', async (check) => {
+  await quiet(async () => {
+    for (const mode of ['auto', 'held']) {
+      const called = [];
+      let made = null;
+      const initFails = async (o) => {
+        made = await createSide08(o);
+        made._side08_init = () => 0;
+        for (const k of ['_side08_set_paused', '_side08_toggle_paused', '_side08_reset', '_side08_set_buttons']) {
+          const real = made[k];
+          made[k] = (...a) => (called.push(k), real(...a));
+        }
+        return made;
+      };
+      const seen = [];
+      const hooks = { suspend: [(rt) => seen.push(rt.module)], resume: [(rt) => seen.push(rt.module)] };
+      const page = makePage({ hooks, globals: { createSide08: initFails }, module: mode === 'held' ? { side08Start: 'held' } : { side08Cart: cart('seedtest.p8') } });
+      const r = await settle(mode === 'held' ? page.rt.begin(cart('seedtest.p8')) : page.rt.ready);
+      check(r.e && /init failed/.test(r.e.message) && page.context.pico8_state.system_messages.length === 1, `${mode}: ready rejects (${r.e && r.e.message}), said once`);
+      check(made !== null && page.rt.module === null, `${mode}: the module was made, its init failed: rt.module stays null (${page.rt.module === null ? 'null' : 'set'})`);
+      page.context.Module.pico8SetPaused(1);
+      page.context.Module.pico8TogglePaused();
+      page.context.Module.pico8Reset();
+      page.rt.suspend();
+      page.rt.resume();
+      check(called.length === 0 && seen.length === 2 && seen.every((x) => x === null), `${mode}: no call into it (${called.join() || 'none'}); hooks see rt.module null`);
+    }
+  });
+});
+
 scenario('newest wins: two overlapping load()s, only the newer loads; the older resolves false', async (check) => {
   const f = heldFetch();
   const { hooks, count } = countingHooks();

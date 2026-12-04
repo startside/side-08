@@ -223,7 +223,8 @@
 //   side08_audio_fill (play silence), no reading or writing of the cart's memory
 //   (side08_ram, side08_gpio, the frame) to act on it.
 //   rt is window.side08Runtime: {
-//     module    the side08.js instance (Module._side08_*); null until made.
+//     module    the side08.js instance (Module._side08_*); null until made
+//               (set once side08_init() succeeded: never when it fails).
 //     ready     a promise: resolves with rt once the loop runs (or would, when
 //               suspended), with or without a cart (a first cart that fails is
 //               said, not rejected); rejects with the error when the module
@@ -944,9 +945,13 @@
     if (typeof factory !== 'function') throw new Error('side08: load side08.js before runtime.js');
     const print = (s) => (depth ? printed.push([false, s]) : deliver(false, s));
     const printErr = (s) => (depth ? printed.push([true, s]) : deliver(true, s));
-    m = await factory({ print, printErr });
+    const made = await factory({ print, printErr });
+    // Kept, here and as rt.module, only once side08_init() succeeded: a module
+    // whose init failed is never seen (nothing calls into it, a hook doesn't
+    // take the runtime for begun).
+    if (!made._side08_init()) throw new Error('side08: init failed');
+    m = made;
     rt.module = m;
-    if (!m._side08_init()) throw new Error('side08: init failed');
     listen();
     return m;
   }
