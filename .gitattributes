@@ -1,0 +1,4 @@
+# Kept listings and scripts byte for byte (sha256 in the listings, hashes compared as text).
+tools/expected/*.txt -text
+tools/scripts/*.txt text eol=lf
+*.p8 -text
