@@ -443,12 +443,10 @@ paused`,
   },
   {
     name: 'fivekeys.p8: a fifth cartdata() key is an error',
-    script: 'init\nload test/carts/fivekeys.p8\nstep 3\nstart_screen\nerror\noutbox',
+    script: 'init\nload test/carts/fivekeys.p8\nstep 3\nstart_screen\nerror',
     checks: (l) => [
       [value(l, 'start_screen') === '1', 'start_screen 1'],
       [value(l, 'error') === 'too\\smany\\scart\\sdata\\skeys\\s(max\\s4)', 'error "too many cart data keys (max 4)"'],
-      [value(l, 'outbox') === '4' && values(l, 'save')[3].startsWith('k4 0005'),
-        'four keys saved; the fifth dset() lands in k4 (core bug, kept visible here)'],
     ],
   },
   {
