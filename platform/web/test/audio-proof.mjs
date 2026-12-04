@@ -1340,6 +1340,42 @@ scenario('could not resume: the one-second check is the latest resume()\'s', asy
   check(said() === 1, `1.2 s after it: said ${said()}`);
 });
 
+scenario('held: begin() called inside a click: the context made and resumed within the begin() call, before the module is made; nothing pulled until the steps', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 }, held: true });
+  const seen = {};
+  let ready = null;
+  // the cover's play button: the page's own click handler calls begin()
+  page.context.addEventListener('click', () => {
+    seen.before = page.audio.contexts.length;
+    ready = page.rt.begin(MUSICTEST);
+    seen.after = page.audio.contexts.length;
+    seen.resumes = page.audio.resumes || 0;
+    seen.module = page.rt.module;
+    seen.ours = page.context.side08Audio.context === page.audio.ctx && page.context.pico8_audio_context === page.audio.ctx;
+  });
+  page.fire('win:', 'click', { target: page.context.document.body });
+  check(seen.before === 0 && seen.after === 1 && seen.resumes === 1, `within begin(): ${seen.before} contexts before, ${seen.after} after, resume() called ${seen.resumes} time(s)`);
+  check(seen.module === null && seen.ours, `the module not made yet (rt.module ${seen.module === null ? 'null' : 'set'}); the context is ours, as pico8_audio_context`);
+  check(page.rafs === 0, `no animation frame asked for by then (${page.rafs})`);
+  await ready;
+  for (let i = 0; i < 5; i++) await tick();
+  const fills = countFills(page);
+  check(page.audio.ctx.state === 'running' && page.stats.pulled === 0 && fills.all === 0, `begun, no step yet: the context ${page.audio.ctx.state}, ${page.stats.pulled} pulled`);
+  page.run(3);
+  const s = page.stats;
+  check(page.audio.contexts.length === 1 && s.mode === 'output' && s.dry === 0 && s.pulled > RATE * 2 && fills.all > 0, `then: ${page.audio.contexts.length} context, mode ${s.mode}, ${s.pulled} pulled, dry ${s.dry}`);
+});
+
+scenario('held, the begin hook while the module fails: the context made, nothing pulled, no frame asked for', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 }, held: true, globals: { createSide08: () => Promise.reject(new Error('no wasm (test)')) } });
+  let err = null;
+  await page.gesture();
+  await page.rt.begin(MUSICTEST).catch((e) => (err = e));
+  for (let i = 0; i < 5; i++) await tick();
+  page.run(1);
+  check(err && page.audio.contexts.length === 1 && page.rafs === 0 && page.stats.pulled === 0, `begin() rejected (${err && err.message}); ${page.audio.contexts.length} context made at begin(), ${page.rafs} frames asked for, ${page.stats.pulled} pulled`);
+});
+
 // --- run ---------------------------------------------------------------------------
 
 const only = process.argv[2];

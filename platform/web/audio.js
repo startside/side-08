@@ -7,7 +7,7 @@
 //
 // Classic scripts, in any order after side08.js; runtime.js calls us through
 // window.side08Hooks (beforeFirstStep, afterStep, load, hidden, sound,
-// suspend, resume). Nothing here is fetched:
+// suspend, resume, begin). Nothing here is fetched:
 // the worklet's module is made from worklet.js's own source (a Blob URL, or a
 // data: URL when the Blob URL is refused), so it loads in a sandboxed srcdoc
 // frame (opaque origin) as on a page.
@@ -70,6 +70,16 @@
 // fail) the context is made as at that gesture, which the
 // browser may allow then (Chrome: the page had a gesture) or leave to the
 // next gesture (suspended until one, as at the start).
+// The begin hook (runtime.js calls it inside the first held begin(), before
+// the module is made): the context is made (or adopted) and resumed right
+// then, as at a gesture, so within the page's own gesture when begin() is
+// called from one (the cover's play button: Safari may keep a context made
+// outside a gesture suspended until another tap); a gesture remembered
+// while held is acted on there. Nothing else is begun by it: no frame
+// watch, nothing pulled, and a gesture after it is remembered as before,
+// until the module is made (which may fail: the context then stays unused).
+// Suspended then (a suspend() made while held): nothing is made; a
+// remembered gesture waits for resume, as below.
 // Suspended (the suspend hook: side08Runtime.suspend()): no pulls (afterStep
 // does nothing, whoever suspends: a hook, Module.print), the worklet's queue
 // flushed and told {idle}, and our own animation-frame watch stops. Our own
@@ -144,7 +154,7 @@
   const MAX_PULL = RATE; // per step: a second at most, whatever happens
 
   const hooks = (g.side08Hooks = g.side08Hooks || {});
-  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume']) if (!Array.isArray(hooks[k])) hooks[k] = [];
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume', 'begin']) if (!Array.isArray(hooks[k])) hooks[k] = [];
 
   // Held until side08Runtime.begin(cart): Module.side08Start read each time,
   // as it may be set after us; begun once a hook from begin() on came, or the
@@ -332,8 +342,15 @@
       gestured = true;
       return;
     }
-    gestured = false;
+    gestured = false; // acted on now (markBegun() doesn't act on it again)
     markBegun();
+    unlock();
+  }
+
+  // The context made (or adopted) and resumed: at a gesture, or at the begin
+  // hook (held, the module not made yet).
+  function unlock() {
+    gestured = false;
     if (ctx && ctx.state === 'closed') drop();
     adopt();
     if (!ctx && !noContext) {
@@ -629,6 +646,15 @@
   // first step began, runtime.js warns of a late beforeFirstStep hook: not then)
   if (hooks.beforeFirstStep.push === Array.prototype.push) hooks.beforeFirstStep.push(() => markBegun());
   hooks.load.push(() => markBegun());
+
+  // Held: begin() was called, maybe within a gesture: the context now, inside
+  // that call; the rest (the watch, the pulls) once the module is made.
+  hooks.begin.push(() => {
+    // suspended (the suspend hook comes just after this one): a remembered
+    // gesture waits for resume
+    if (begun || isSuspended() || (g.pico8_state && g.pico8_state.side08_suspended)) return;
+    unlock();
+  });
 
   hooks.suspend.push(() => {
     hookSeen = true;
