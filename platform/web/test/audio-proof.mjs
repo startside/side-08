@@ -1401,6 +1401,35 @@ scenario('a closed context let go: the next one has not run, so its refused resu
   check(second.state === 'running' && page.stats.mode === 'output', `the next gesture: the context ${second.state}, mode ${page.stats.mode}`);
 });
 
+scenario('held, no AudioContext in this browser: nothing said at the begin hook; said once, at a gesture, as before (never for a module that failed)', async (check) => {
+  const said = (page) => page.context.pico8_state.system_messages.filter((x) => /no AudioContext/.test(x)).length;
+  // no gesture before begin(): said at the first gesture after, once
+  const a = await makePage({ audio: null, held: true });
+  await a.rt.begin(MUSICTEST);
+  a.run(1);
+  check(said(a) === 0 && a.context.pico8_state.system_messages.length === 0, `begun, no gesture: nothing said (${JSON.stringify(a.context.pico8_state.system_messages)})`);
+  await a.gesture();
+  await a.gesture();
+  a.run(1);
+  check(said(a) === 1 && a.stats.mode === 'time' && a.stats.pulled > RATE, `gestures: said once (${said(a)}), the sound by time (${a.stats.pulled} pulled)`);
+  // a gesture remembered while held: said once begun (the module made), not inside begin()
+  const b = await makePage({ audio: null, held: true });
+  await b.gesture();
+  const r = b.rt.begin(MUSICTEST);
+  const inside = said(b);
+  await r;
+  b.run(0.5);
+  check(inside === 0 && said(b) === 1, `the remembered gesture: not said inside begin() (${inside}), said once begun (${said(b)})`);
+  // the module fails: only its own error said
+  const c = await makePage({ audio: null, held: true, globals: { createSide08: () => Promise.reject(new Error('no wasm (test)')) } });
+  await c.gesture();
+  await c.rt.begin(MUSICTEST).catch(() => {});
+  for (let i = 0; i < 5; i++) await tick();
+  await c.gesture();
+  const msgs = c.context.pico8_state.system_messages;
+  check(said(c) === 0 && msgs.length === 1 && /no wasm/.test(msgs[0]), `the module failed: said ${JSON.stringify(msgs)}`);
+});
+
 // --- run ---------------------------------------------------------------------------
 
 const only = process.argv[2];

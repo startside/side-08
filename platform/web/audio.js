@@ -75,7 +75,9 @@
 // then, as at a gesture, so within the page's own gesture when begin() is
 // called from one (the cover's play button: Safari may keep a context made
 // outside a gesture suspended until another tap); a gesture remembered
-// while held is acted on there. Nothing else is begun by it: no frame
+// while held is acted on there. No context can be made then (none in this
+// browser): nothing is said at the hook; a gesture says it, as without it,
+// once begun. Nothing else is begun by it: no frame
 // watch, nothing pulled, and a gesture after it is remembered as before,
 // until the module is made (which may fail: the context then stays unused).
 // Suspended then (a suspend() made while held): nothing is made; a
@@ -353,14 +355,18 @@
   }
 
   // The context made (or adopted) and resumed: at a gesture, or at the begin
-  // hook (held, the module not made yet).
-  function unlock() {
-    gestured = false;
+  // hook (held, the module not made yet). atBegin: no context can be made
+  // (none in this browser, or the constructor throws): nothing said, nothing
+  // given up; a gesture says it, as without the begin hook (a remembered one
+  // once begun, a later one), so it is said at most once, and never for a
+  // module that failed.
+  function unlock(atBegin) {
     if (ctx && ctx.state === 'closed') drop();
     adopt();
     if (!ctx && !noContext) {
       const AC = g.AudioContext || g.webkitAudioContext;
       if (typeof AC !== 'function') {
+        if (atBegin) return;
         noContext = true;
         fail('no AudioContext', 'this browser has none');
       } else {
@@ -370,11 +376,13 @@
           setup(c);
           ours = true;
         } catch (e) {
+          if (atBegin) return;
           noContext = true;
           fail('AudioContext', e);
         }
       }
     }
+    gestured = false;
     if (ours && ctx && ctx.state !== 'closed') wanted = true; // asked for at a gesture
     if (ctx && ctx.state !== 'running' && ctx.state !== 'closed' && typeof ctx.resume === 'function') {
       resumeSeq++; // the latest: an earlier one's refusal is not said
@@ -658,7 +666,7 @@
     // suspended (the suspend hook comes just after this one): a remembered
     // gesture waits for resume
     if (begun || isSuspended() || (g.pico8_state && g.pico8_state.side08_suspended)) return;
-    unlock();
+    unlock(true);
   });
 
   hooks.suspend.push(() => {
