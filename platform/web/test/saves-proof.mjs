@@ -784,22 +784,23 @@ function trapNextStep(page) {
   return watched;
 }
 
-for (const how of ['hidden', 'no hidden']) {
-  scenario(`a trap (${how} before the reset): only good steps' texts written; the closing cart's write kept aside; the restart reads the last good text`, async (check) => {
+for (const how of ['hidden, then reset', 'reset', 'load()']) {
+  scenario(`a trap, then ${how}: only good steps' texts written; the closing cart's write kept aside; the restart reads the last good text`, async (check) => {
     const store = pageSaves(new Map([[KEY, saveText([3, 4])]]));
-    const page = await savetest({ side08Saves: store.fns, setInterval }, 1);
+    const page = await savetest({ side08Saves: store.fns }, 1);
     await page.run(1.3); // a write at the start, the latest waits for its second
     const good = page.coreText();
     const watched = trapNextStep(page);
     await page.run(0.1);
     check(page.rt.crashed, `crashed: ${page.st.system_messages.at(-1)}`);
     const n = store.puts.length;
-    if (how === 'hidden') {
+    if (how.startsWith('hidden')) {
       page.hide();
       check(store.puts.length === n + 1 && store.puts.at(-1).text === good, 'hidden: the text of the last good step written, not the scribbled bytes');
       page.show();
-    } else await sleep(150); // saves.js looks at rt.crashed every 100 ms
-    page.context.Module.pico8Reset();
+    }
+    if (how === 'load()') await page.rt.load(cart('savetest.p8'));
+    else page.context.Module.pico8Reset();
     await page.run(0.1);
     const aside = page.rt.saves.unwritten()[KEY];
     check(watched.flush === 0 && watched.put === 0, 'no side08_save_flush or side08_save_put while crashed');
@@ -816,7 +817,7 @@ for (const how of ['hidden', 'no hidden']) {
 
 scenario('a late getAll answer during a trap: no call into the module; the restart reads it', async (check) => {
   const store = pageSaves(new Map([[KEY, saveText([3, 4, 100])]]), { delay: 300, timeout: 100 });
-  const page = await savetest({ side08Saves: store.fns, setInterval }, 1);
+  const page = await savetest({ side08Saves: store.fns }, 1);
   await page.run(0.2);
   const watched = trapNextStep(page);
   await page.run(0.1);

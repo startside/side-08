@@ -69,10 +69,7 @@
 //     The first (re)start after a trap puts what the closing cart wrote (from
 //     that memory) in unwritten(), not in the store, and gives the restarted
 //     cart the last good text of those keys instead (the core's store took the
-//     closing cart's). saves.js sees a trap through the hidden hook and by
-//     looking at rt.crashed every 100 ms: a restart within 100 ms of a trap,
-//     with no hidden between, is not seen (runtime.js clears crashed before the
-//     load hook).
+//     closing cart's). The load hook's info.afterTrap says it is that restart.
 //
 // --- When the saves can't be read: no write that could lose a save ------------
 // The core reads a save on the spot, inside the cart's cartdata(): a save not
@@ -188,7 +185,6 @@
   let readOnly = false; // nothing written for the page's life
   let waitLate = false; // getAll timed out: nothing written until it answers (and maybe a cart (re)starts)
   let lateSaves = null; // its late answer, put again at the next (re)start, when writing starts
-  let trapped = false; // a step trapped since the last (re)start
   const lastGood = new Map(); // key -> its last text from a good step or the store
   const blocked = new Set(); // keys never written
   const pending = new Map(); // key -> text waiting for its second
@@ -559,8 +555,6 @@
       m._side08_saves_ready();
       wasPaused = m._side08_is_paused();
       active = true;
-      // A trap followed by a restart with no hidden between: seen here.
-      if (typeof g.setInterval === 'function') g.setInterval(() => rt.crashed && (trapped = true), 100);
     }
   }
 
@@ -597,19 +591,17 @@
 
   function hidden() {
     if (!active) return;
-    if (crashed()) trapped = true;
-    flushNow();
+    flushNow(); // while crashed: no save_flush, only what good steps left
   }
 
-  function load() {
+  function load(runtime, reason, info) {
     if (!active) return;
-    if (trapped || crashed()) {
+    if (info && info.afterTrap) {
       // The closing cart's write may carry memory a trap left half done: kept
       // aside, and the core's store given back the last good text (or none).
       for (const key of drain(true)) {
         if (key.ok) m.ccall('side08_save_put', null, ['string', 'string'], [key.s, lastGood.get(key.s) ?? '']);
       }
-      trapped = false;
     } else {
       drain(); // what the closing cart left, under the rules it ran with
     }
