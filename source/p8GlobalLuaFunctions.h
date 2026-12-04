@@ -308,7 +308,8 @@ function __f08_menu_update()
         local bval = ox and 16+32+64 or lr
         if c[2] and (bval & ~(c[3] or 0)) ~= 0 then
             local result = c[2](bval)
-            if ox and not result then __f08_menu_close() end
+            --unless the item closed the menu itself (a load())
+            if ox and not result and __ispaused() then __f08_menu_close() end
         end
     elseif act == "volume" then
         if lr > 0 then
@@ -765,6 +766,8 @@ function __z8_tick()
         local ok, menuerr = pcall(__f08_menu_update)
         if (__z8_abort) return __z8_end_aborted()
         if (not ok) error(menuerr, 0)
+        -- an item that closed the menu or loaded a cart: no menu drawn
+        if (not __ispaused()) return 0
         __f08_menu_draw()
         return 0
     end

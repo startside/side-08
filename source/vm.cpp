@@ -366,6 +366,11 @@ bool Vm::loadCart(Cart* cart) {
     _picoFrameCount = 0;
     _lastInputFrame = 0;
 
+    //a cart loaded while the pause menu is open (load() from a menu item, a
+    //host's reset) starts with the menu closed: the old cart's kept screen is
+    //neither drawn under a menu nor given back to it
+    leavePauseMenu();
+
     _cartdataKeyCount = 0;
     _currentCartdataKey = "";
 
@@ -622,6 +627,16 @@ void Vm::SetPauseMenuExits(bool show){
 
 bool Vm::IsPaused(){
     return _pauseMenu;
+}
+
+//the menu closed for a cart change: nothing of it kept (its screen, its rectangle)
+void Vm::leavePauseMenu(){
+    if (_pauseMenu) {
+        _clearInputOnResume = true;
+    }
+    _pauseMenu = false;
+    _pauseRectSet = false;
+    _audio->setPaused(false);
 }
 
 void Vm::SetPauseMenuOptions(bool show){ _pauseMenuOptions = show; }
@@ -914,9 +929,8 @@ void Vm::QueueCartChange(std::string filename){
     _nextCartData = nullptr;
     _nextCartSize = 0;
     _cartChangeQueued = true;
-    _pauseMenu = false;
+    leavePauseMenu();
     _clearInputOnResume = true;
-    _audio->setPaused(false);
 }
 
 void Vm::QueueCartChange(const unsigned char* cartData, size_t size){
@@ -924,9 +938,8 @@ void Vm::QueueCartChange(const unsigned char* cartData, size_t size){
     _nextCartData = cartData;
     _nextCartSize = size;
     _cartChangeQueued = true;
-    _pauseMenu = false;
+    leavePauseMenu();
     _clearInputOnResume = true;
-    _audio->setPaused(false);
 }
 
 void Vm::QueueCartReset(){

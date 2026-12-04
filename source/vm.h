@@ -80,6 +80,7 @@ class Vm {
     int _menuEvents;
 
     bool loadCart(Cart* cart);
+    void leavePauseMenu();
     void refuseCartdata(string message);
     void vm_reload(int destaddr, int sourceaddr, int len, Cart* cart);
 

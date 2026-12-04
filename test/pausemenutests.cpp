@@ -1,6 +1,7 @@
 #include <string>
 #include <vector>
 #include <unistd.h>
+#include <string.h>
 
 #include "doctest.h"
 
@@ -323,6 +324,87 @@ TEST_CASE("Pause menu as PICO-8 draws it") {
         press(P8_KEY_O);
         CHECK(vm->vm_peek(0x5f82) == 1);
         CHECK_FALSE(vm->IsPaused());
+    }
+
+    SUBCASE("a cart loaded from a menu item: the menu closed, nothing of it kept") {
+        //noloop.p8 draws once (cls(2)) and never again: what the screen holds stays
+        char cwd[1024];
+        REQUIRE(getcwd(cwd, sizeof(cwd)) != nullptr);
+        std::string other = std::string(cwd) + "/carts/noloop.p8";
+        REQUIRE(vm->ExecuteLua("menuitem(1, \"go\", function() load(\"" + other + "\") end)", ""));
+        //the screen the menu keeps: all 12
+        memset(memory->screenBuffer, 0xcc, sizeof(memory->screenBuffer));
+        open();
+        press(P8_KEY_DOWN);
+        //the step that runs the item: the new cart loaded, its code not run yet
+        stubHost->stubInput(P8_KEY_O, P8_KEY_O);
+        vm->Step();
+        stubHost->stubInput(0, 0);
+        CHECK(vm->CurrentCartFilename() == other);
+        CHECK_FALSE(vm->IsPaused());
+        int rect[4];
+        CHECK_FALSE(vm->GetPauseMenuRect(rect));
+        //its screen cleared, not the old one's given back, no menu over it
+        int kept = 0;
+        for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) if (graphics->pget(x, y) != 0) kept++;
+        CHECK(kept == 0);
+        vm->Step();
+        CHECK(graphics->pget(0, 0) == 2);
+        CHECK(graphics->pget(64, 64) == 2);
+        //its own menu gives its own screen back
+        uint8_t before[128 * 64];
+        memcpy(before, memory->screenBuffer, sizeof(before));
+        open();
+        vm->togglePauseMenu();
+        CHECK(memcmp(before, memory->screenBuffer, sizeof(before)) == 0);
+    }
+
+    SUBCASE("RESET CART: the cart starts again with the menu closed, its screen its own") {
+        //by its full path, which the reset loads again
+        char cwd[1024];
+        REQUIRE(getcwd(cwd, sizeof(cwd)) != nullptr);
+        std::string cart = std::string(cwd) + "/carts/pausemenu.p8";
+        REQUIRE(vm->LoadCart(cart, false));
+        vm->vm_run();
+        vm->Step();
+        vm->Step();
+        open();
+        press(P8_KEY_DOWN);
+        press(P8_KEY_DOWN);
+        press(P8_KEY_O);
+        CHECK_FALSE(vm->IsPaused());
+        int rect[4];
+        CHECK_FALSE(vm->GetPauseMenuRect(rect));
+        CHECK(vm->GetFrameCount() < 4);
+        for (int i = 0; i < 4; i++) vm->Step();
+        CHECK(vm->CurrentCartFilename() == cart);
+        CHECK(vm->GetBiosError() == "");
+        CHECK(graphics->pget(24, 48) == 1);
+        CHECK(graphics->pget(100, 70) == 7);
+    }
+
+    SUBCASE("a host's restart while the menu is open (side08_reset, after a trap): the menu closed") {
+        open();
+        int rect[4];
+        REQUIRE(vm->GetPauseMenuRect(rect));
+        REQUIRE(vm->LoadCart("pausemenu.p8", false));
+        vm->vm_run();
+        CHECK_FALSE(vm->IsPaused());
+        CHECK_FALSE(vm->GetPauseMenuRect(rect));
+        vm->Step();
+        vm->Step();
+        CHECK(graphics->pget(24, 48) == 1);
+        CHECK(graphics->pget(100, 70) == 7);
+    }
+
+    SUBCASE("an error in a menu item: the core's start screen, the menu closed") {
+        REQUIRE(vm->ExecuteLua("menuitem(1, \"bad\", function() error(\"boom\") end)", ""));
+        open();
+        press(P8_KEY_DOWN);
+        press(P8_KEY_O);
+        CHECK_FALSE(vm->IsPaused());
+        int rect[4];
+        CHECK_FALSE(vm->GetPauseMenuRect(rect));
     }
 
     SUBCASE("QUIT, last, only when the host handles it: an event, nothing else") {
