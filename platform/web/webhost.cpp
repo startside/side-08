@@ -5,19 +5,136 @@
 #include <string.h>
 #include <stdarg.h>
 #include <map>
+#include <vector>
+#include <stdlib.h>
 
 #include "../../source/host.h"
 #include "../../source/hostVmShared.h"
 #include "../../source/logger.h"
 #include "webhost.h"
 
-static uint8_t webCurrKDown = 0;
-static uint8_t webCurrKHeld = 0;
-static std::map<std::string, std::string> webCartDataStorage;
+// ---------------------------------------------------------------------------
+// Input. The rule (api.h): a bit newly held is pending until the core's next
+// scanInput(), which gives it in KDown (and KHeld) once.
+// ---------------------------------------------------------------------------
 
-void webhost_set_input(uint8_t kdown, uint8_t kheld) {
-    webCurrKDown = kdown;
-    webCurrKHeld = kheld;
+static uint8_t inHeld = 0;
+static uint8_t inPending = 0;
+static int16_t inMouseX = 0;
+static int16_t inMouseY = 0;
+static uint8_t inMouseBtn = 0;
+static uint8_t inMousePending = 0;
+static bool inKeyPending = false;
+static std::string inKey;
+
+void webhost_set_buttons(uint8_t held) {
+    inPending |= held & ~inHeld;
+    inHeld = held;
+}
+
+void webhost_set_mouse(int16_t x, int16_t y, uint8_t buttons) {
+    inMouseX = x;
+    inMouseY = y;
+    inMousePending |= buttons & ~inMouseBtn;
+    inMouseBtn = buttons;
+}
+
+void webhost_set_key(const std::string& key) {
+    inKey = key;
+    inKeyPending = key.length() > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Saves
+// ---------------------------------------------------------------------------
+
+static uint8_t* cartdataMem = nullptr;
+static std::map<std::string, std::string> saveStore;
+// Per key: the 256 bytes as last read (cartdata()) or written.
+static std::map<std::string, std::vector<uint8_t>> saveSeen;
+static std::string saveCurrentKey;
+static std::vector<std::string> outboxKeys;
+static std::map<std::string, std::string> outboxText;
+
+void webhost_attach_cartdata(uint8_t* cartdata) {
+    cartdataMem = cartdata;
+}
+
+void webhost_save_put(const std::string& key, const std::string& text) {
+    saveStore[key] = text;
+}
+
+const std::string& webhost_save_current_key() {
+    return saveCurrentKey;
+}
+
+void webhost_save_forget_current_key() {
+    saveCurrentKey = "";
+}
+
+// The 256 bytes Vm::deserializeCartDataToMemory() leaves from `text`, over `base`
+// (what memory holds before: zeros for a new key). Same parsing as the core.
+static std::vector<uint8_t> parseCartData(const std::string& text, std::vector<uint8_t> base) {
+    std::string hex;
+    for (char c : text) {
+        if (c != '\n' && c != '\r') {
+            hex += c;
+        }
+    }
+    std::vector<uint8_t> bytes;
+    for (size_t i = 0; i < hex.length(); i += 2) {
+        bytes.push_back((uint8_t)strtol(hex.substr(i, 2).c_str(), NULL, 16));
+    }
+    for (size_t i = 0; i < 64; i++) {
+        size_t start = i * 4;
+        size_t end = start + 3;
+        if (end < bytes.size()) {
+            base[start + 0] = bytes[end];
+            base[start + 1] = bytes[end - 1];
+            base[start + 2] = bytes[end - 2];
+            base[start + 3] = bytes[end - 3];
+        }
+    }
+    return base;
+}
+
+static void outboxWrite(const std::string& key, const std::string& text) {
+    saveStore[key] = text;
+    if (outboxText.find(key) == outboxText.end()) {
+        outboxKeys.push_back(key);
+    }
+    outboxText[key] = text;
+}
+
+void webhost_save_check(std::string (*serialize)()) {
+    if (saveCurrentKey.empty() || !cartdataMem) {
+        return;
+    }
+    std::vector<uint8_t>& seen = saveSeen[saveCurrentKey];
+    if (seen.size() == 256 && memcmp(seen.data(), cartdataMem, 256) == 0) {
+        return;
+    }
+    seen.assign(cartdataMem, cartdataMem + 256);
+    outboxWrite(saveCurrentKey, serialize());
+}
+
+int webhost_save_count() {
+    return (int)outboxKeys.size();
+}
+
+static const std::string emptyString;
+
+const std::string& webhost_save_key(int i) {
+    return (i >= 0 && i < (int)outboxKeys.size()) ? outboxKeys[i] : emptyString;
+}
+
+const std::string& webhost_save_text(int i) {
+    return (i >= 0 && i < (int)outboxKeys.size()) ? outboxText[outboxKeys[i]] : emptyString;
+}
+
+void webhost_save_clear() {
+    outboxKeys.clear();
+    outboxText.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -44,7 +161,17 @@ void Host::changeStretch() {}
 void Host::forceStretch(StretchOption newStretch) {}
 
 InputState_t Host::scanInput() {
-    return InputState_t {webCurrKDown, webCurrKHeld, 0, 0, 0, false, ""};
+    // A pending bit is in KHeld too for this read, so a press and release between
+    // two reads shows in btn() as well as btnp().
+    InputState_t state {
+        inPending, (uint8_t)(inHeld | inPending),
+        inMouseX, inMouseY, (uint8_t)(inMouseBtn | inMousePending),
+        inKeyPending, inKeyPending ? inKey : std::string("")
+    };
+    inPending = 0;
+    inMousePending = 0;
+    inKeyPending = false;
+    return state;
 }
 
 bool Host::shouldQuit() { return false; }
@@ -67,19 +194,48 @@ std::string Host::customBiosLua() { return ""; }
 
 std::string Host::getCartDataFile(std::string cartDataKey) { return ""; }
 
+// Called by the core inside the cart's cartdata(key), which uses the answer at
+// once: the store must hold the page's saves before the first step.
 std::string Host::getCartDataFileContents(std::string cartDataKey) {
-    return webCartDataStorage[cartDataKey];
+    std::vector<uint8_t> base(256, 0);
+    // The core clears the 256 bytes only when the key changes.
+    if (cartDataKey == saveCurrentKey && cartdataMem) {
+        base.assign(cartdataMem, cartdataMem + 256);
+    }
+    std::string text = saveStore[cartDataKey];
+    saveSeen[cartDataKey] = parseCartData(text, base);
+    saveCurrentKey = cartDataKey;
+    return text;
 }
 
+// Called by the core when a cart closes, changes its key or loads another.
+// Nothing written when the bytes are those last read or written for the key.
 void Host::saveCartData(std::string cartDataKey, std::string contents) {
-    webCartDataStorage[cartDataKey] = contents;
+    std::vector<uint8_t> bytes = parseCartData(contents, std::vector<uint8_t>(256, 0));
+    auto seen = saveSeen.find(cartDataKey);
+    if (seen != saveSeen.end() && seen->second == bytes) {
+        return;
+    }
+    saveSeen[cartDataKey] = bytes;
+    outboxWrite(cartDataKey, contents);
 }
 
 void Host::writeBufferToFile(std::string fileName, char* buffer, size_t length) {}
 
 size_t Host::getFileContents(std::string fileName, char* buffer) { return 0; }
 
-int Host::getSetting(std::string sname) { return 0; }
+// fake-08's default settings (hostCommonFunctions.cpp without a settings.ini):
+// the start screen and the pause menu read them for their colours.
+int Host::getSetting(std::string sname) {
+    if (sname == "stretch") return PixelPerfectStretch;
+    if (sname == "resizekey") return YesResize;
+    if (sname == "kbmode") return Emoji;
+    if (sname == "menustyle") return Classic;
+    if (sname == "bgcolor") return Gray;
+    if (sname == "p8_bgcolor") return 5;   // Gray
+    if (sname == "p8_textcolor") return 7;
+    return 0;
+}
 void Host::setSetting(std::string sname, int sval) {}
 
 std::string Host::getCartDirectory() { return ""; }

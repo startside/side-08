@@ -53,7 +53,7 @@ $(BUILD)/wasm/libs/z8lua/lpico8lib.c.o: WASM_FLAGS += -include cstdlib
 WASM_LDFLAGS := -fwasm-exceptions -O2 \
     -sMODULARIZE=1 -sEXPORT_NAME=createSide08 \
     -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB \
-    -sEXPORTED_RUNTIME_METHODS=HEAPU8
+    -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8,ccall,cwrap
 PAGE_LDFLAGS := $(WASM_LDFLAGS) -sENVIRONMENT=web,worker
 NODE_LDFLAGS := $(WASM_LDFLAGS) -sENVIRONMENT=node
 

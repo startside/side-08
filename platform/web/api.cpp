@@ -1,9 +1,10 @@
-// side-08's C API, modelled on how the libretro port drives the core
+// side-08's C API (api.h), modelled on how the libretro port drives the core
 // (platform/libretro/libretro.cpp): the caller owns the loop, sets the input,
-// steps, and reads the frame.
+// steps, and reads the frame, the sound and the saves.
 
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <vector>
 
 #include "../../source/vm.h"
@@ -19,6 +20,11 @@
 
 static const int W = 128;
 static const int H = 128;
+static const int AUDIO_MAX = 8192;
+
+// The core's own carts: where it goes on an error or a shutdown.
+static const char DefaultCartName[] = "__FAKE08-DEFAULT.p8";
+static const char SettingsCartName[] = "__FAKE08-SETTINGS.p8";
 
 static Host* _host = nullptr;
 static PicoRam* _memory = nullptr;
@@ -30,21 +36,43 @@ static std::vector<uint8_t> _cartBytes;
 
 // False until a cart loads, and after the core failed to load one: then
 // stepping would resume a closed cart's Lua.
-static bool _cartRunning = false;
+static bool _haveCart = false;
+static bool _savesWait = false;
 
 static bool _seedSet = false;
 static uint32_t _seedBits = 0;
 
-static uint8_t _held = 0;
-static uint8_t _prevHeld = 0;
+// side08_start_screen() and side08_error().
+static int _startScreen = 0;
+static std::string _error;
+// The core's error text, caught before loading its start screen clears it.
+static std::string _pendingError;
 
 static uint8_t _rgba[W * H * 4];
 static uint8_t _indexed[W * H];
 static uint8_t _paletteRgba[144 * 4];
+static int16_t _audioBuffer[AUDIO_MAX];
 
 static void applySeed() {
     if (_vm && _seedSet) {
         _vm->api_srand(fix32::frombits((int32_t)_seedBits));
+    }
+}
+
+static bool onCoreScreen() {
+    std::string name = _vm->CurrentCartFilename();
+    return name == DefaultCartName || name == SettingsCartName;
+}
+
+static std::string serializeCartData() {
+    return _vm->getSerializedCartData();
+}
+
+// Whatever error the core holds now, kept for when its start screen shows.
+static void catchCoreError() {
+    std::string e = _vm->GetBiosError();
+    if (!e.empty()) {
+        _pendingError = e;
     }
 }
 
@@ -57,16 +85,48 @@ static bool startKeptCart() {
     for (int i = 0; i < 2 && _vm->IsPaused(); i++) {
         _vm->togglePauseMenu();
     }
-    _cartRunning = _vm->LoadCart(_cartBytes.data(), _cartBytes.size(), false);
-    if (!_cartRunning) {
+    _startScreen = 0;
+    _error.clear();
+    _pendingError.clear();
+
+    // Closing the cart may write its save (the core's own write).
+    _haveCart = _vm->LoadCart(_cartBytes.data(), _cartBytes.size(), false);
+    webhost_save_forget_current_key();
+    if (!_haveCart) {
         return false;
     }
     _vm->vm_run();
+    catchCoreError(); // a syntax error: the start screen loads in the next step
     applySeed();
     return true;
 }
 
+// The frame as drawn -> as shown: for an output pixel, the pixel it shows.
+static inline void sourcePixel(uint8_t mode, int x, int y, int& sx, int& sy) {
+    sx = x;
+    sy = y;
+    switch (mode) {
+        case 1: sx = x / 2; break;
+        case 2: sy = y / 2; break;
+        case 3: sx = x / 2; sy = y / 2; break;
+        case 5: sx = x < 64 ? x : 127 - x; break;
+        case 6: sy = y < 64 ? y : 127 - y; break;
+        case 7: sx = x < 64 ? x : 127 - x; sy = y < 64 ? y : 127 - y; break;
+        case 129: sx = 127 - x; break;
+        case 130: sy = 127 - y; break;
+        case 131: sx = 127 - x; sy = 127 - y; break;
+        case 133: sx = y; sy = 127 - x; break;          // 90 clockwise
+        case 134: sx = 127 - x; sy = 127 - y; break;    // 180
+        case 135: sx = 127 - y; sy = x; break;          // 270 clockwise
+        default: break;
+    }
+}
+
 extern "C" {
+
+// ---------------------------------------------------------------------------
+// Start
+// ---------------------------------------------------------------------------
 
 int side08_init(void) {
     if (_vm) {
@@ -76,6 +136,7 @@ int side08_init(void) {
     _memory = new PicoRam();
     _audio = new Audio(_memory);
     _vm = new Vm(_host, _memory, nullptr, nullptr, _audio);
+    _vm->SetPauseMenuExits(false);
 
     _host->setUpPaletteColors();
     _host->oneTimeSetup(_audio);
@@ -88,6 +149,7 @@ int side08_init(void) {
         _paletteRgba[i * 4 + 3] = 255;
     }
 
+    webhost_attach_cartdata(_memory->cartData);
     _vm->SetCartList(_host->listcarts());
     return 1;
 }
@@ -99,6 +161,10 @@ uint8_t* side08_alloc(int size) {
 void side08_free(uint8_t* ptr) {
     free(ptr);
 }
+
+// ---------------------------------------------------------------------------
+// The cart
+// ---------------------------------------------------------------------------
 
 int side08_load_cart(const uint8_t* data, int size) {
     if (!_vm || !data || size <= 0) {
@@ -117,6 +183,13 @@ int side08_load_cart(const uint8_t* data, int size) {
     return startKeptCart() ? 1 : 0;
 }
 
+int side08_reset(void) {
+    if (!_vm || !_haveCart) {
+        return 0;
+    }
+    return startKeptCart() ? 1 : 0;
+}
+
 void side08_set_seed(uint32_t seed_bits) {
     _seedSet = true;
     _seedBits = seed_bits;
@@ -127,40 +200,110 @@ void side08_clear_seed(void) {
     _seedSet = false;
 }
 
-void side08_set_buttons(int held) {
-    _held = (uint8_t)(held & 0xff);
-}
+// ---------------------------------------------------------------------------
+// The loop
+// ---------------------------------------------------------------------------
 
 int side08_step(void) {
-    if (!_vm || !_cartRunning) {
+    if (!_vm || !_haveCart) {
         return 0;
     }
-    // As the libretro port: a button held now and not at the last step is "down".
-    uint8_t down = _held & ~_prevHeld;
-    webhost_set_input(down, _held);
+    if (_savesWait) {
+        return -1;
+    }
+    bool wasOnCoreScreen = onCoreScreen();
 
     bool ret = _vm->Step();
-    _prevHeld = _held;
+    catchCoreError();
 
     // A step in which the core loaded a cart (a cart's own reset or load, an
-    // error sending it to the start screen) ends with the frame count at 0, the
-    // cart started (seeded from the clock by vm_run) and its code not yet run.
+    // error or a shutdown sending it to the start screen) ends with the frame
+    // count at 0, the cart started (seeded from the clock by vm_run) and its code
+    // not yet run; the core forgot the cart's cartdata key.
     if (_vm->GetFrameCount() == 0) {
         applySeed();
-    }
-    return ret ? 1 : 0;
-}
+        webhost_save_forget_current_key();
 
-int side08_reset(void) {
-    if (!_vm || !_cartRunning) {
-        return 0;
+        bool nowOnCoreScreen = onCoreScreen();
+        if (nowOnCoreScreen && !wasOnCoreScreen) {
+            // An error leaves its text (caught above, before loading the start
+            // screen cleared it) or a failed tick; a shutdown leaves neither.
+            if (!_pendingError.empty() || !ret) {
+                _startScreen = 1;
+                _error = _pendingError.empty() ? "runtime error" : _pendingError;
+                if (_error == "Error in cart execution") {
+                    _error = "runtime error";
+                }
+            }
+            else {
+                _startScreen = 2;
+                _error.clear();
+            }
+        }
+        else if (!nowOnCoreScreen) {
+            // The cart restarted: only an error from this start counts.
+            _startScreen = 0;
+            _error.clear();
+            _pendingError = _vm->GetBiosError();
+        }
+        if (nowOnCoreScreen) {
+            _pendingError.clear();
+        }
     }
-    return startKeptCart() ? 1 : 0;
+
+    webhost_save_check(serializeCartData);
+    return ret ? 1 : 2;
 }
 
 int side08_frame_count(void) {
     return _vm ? _vm->GetFrameCount() : 0;
 }
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+void side08_set_buttons(int held) {
+    webhost_set_buttons((uint8_t)(held & 0xff));
+}
+
+void side08_set_mouse(int x, int y, int buttons) {
+    webhost_set_mouse((int16_t)x, (int16_t)y, (uint8_t)(buttons & 0xff));
+}
+
+void side08_set_key(const char* key) {
+    webhost_set_key(key ? std::string(key) : std::string());
+}
+
+// ---------------------------------------------------------------------------
+// Pause menu
+// ---------------------------------------------------------------------------
+
+int side08_is_paused(void) {
+    return (_vm && _vm->IsPaused()) ? 1 : 0;
+}
+
+int side08_set_paused(int paused) {
+    if (!_vm || !_haveCart) {
+        return 0;
+    }
+    if ((paused != 0) != _vm->IsPaused()) {
+        _vm->togglePauseMenu();
+    }
+    return _vm->IsPaused() ? 1 : 0;
+}
+
+int side08_toggle_paused(void) {
+    if (!_vm || !_haveCart) {
+        return 0;
+    }
+    _vm->togglePauseMenu();
+    return _vm->IsPaused() ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// The frame
+// ---------------------------------------------------------------------------
 
 uint8_t* side08_frame_indexed(void) {
     if (!_vm) {
@@ -168,9 +311,12 @@ uint8_t* side08_frame_indexed(void) {
     }
     uint8_t* fb = _vm->GetPicoInteralFb();
     uint8_t* map = _vm->GetScreenPaletteMap();
+    uint8_t mode = _memory->drawState.drawMode;
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
-            _indexed[y * W + x] = map[getPixelNibble(x, y, fb)] & 0x8f;
+            int sx, sy;
+            sourcePixel(mode, x, y, sx, sy);
+            _indexed[y * W + x] = map[getPixelNibble(sx, sy, fb)] & 0x8f;
         }
     }
     return _indexed;
@@ -196,6 +342,85 @@ uint32_t side08_frame_hash(void) {
         h *= 16777619u;
     }
     return h;
+}
+
+// ---------------------------------------------------------------------------
+// Sound
+// ---------------------------------------------------------------------------
+
+int side08_audio_max(void) {
+    return AUDIO_MAX;
+}
+
+int16_t* side08_audio_fill(int samples) {
+    if (samples > AUDIO_MAX) {
+        samples = AUDIO_MAX;
+    }
+    if (_audio && samples > 0) {
+        _audio->FillMonoAudioBuffer(_audioBuffer, 0, (size_t)samples);
+    }
+    return _audioBuffer;
+}
+
+// ---------------------------------------------------------------------------
+// Pins
+// ---------------------------------------------------------------------------
+
+uint8_t* side08_gpio(void) {
+    return _memory ? _memory->hwState.gpioPins : nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Saves
+// ---------------------------------------------------------------------------
+
+void side08_save_put(const char* key, const char* text) {
+    if (key && text) {
+        webhost_save_put(key, text);
+    }
+}
+
+void side08_saves_wait(void) {
+    _savesWait = true;
+}
+
+void side08_saves_ready(void) {
+    _savesWait = false;
+}
+
+int side08_save_count(void) {
+    return webhost_save_count();
+}
+
+const char* side08_save_key(int i) {
+    return webhost_save_key(i).c_str();
+}
+
+const char* side08_save_text(int i) {
+    return webhost_save_text(i).c_str();
+}
+
+void side08_save_clear(void) {
+    webhost_save_clear();
+}
+
+int side08_save_flush(void) {
+    if (_vm) {
+        webhost_save_check(serializeCartData);
+    }
+    return webhost_save_count();
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+int side08_start_screen(void) {
+    return _startScreen;
+}
+
+const char* side08_error(void) {
+    return _error.c_str();
 }
 
 } // extern "C"
