@@ -17,7 +17,7 @@
 // make -C platform/web node.
 
 import path from 'node:path';
-import { playFiles, parseSeed, ROOT } from './lib/stepper.mjs';
+import { playFiles, parseSeed, parseSteps, ROOT } from './lib/stepper.mjs';
 import { parseArgs, parseFrameList, parseScale, writePicture, frameName, cartStem, showFile } from './lib/cli.mjs';
 
 async function main() {
@@ -30,12 +30,13 @@ async function main() {
   const outDir = args.out ?? path.join(ROOT, 'tools/out', cartStem(cartPath));
   const want = parseFrameList(args.frames);
   const scale = parseScale(args);
-  const steps = args.steps === undefined ? 0 : Number(args.steps);
+  const steps = parseSteps(args.steps);
   const wrote = (f) => process.stderr.write(`wrote ${showFile(f)}\n`);
 
   const { lines } = await playFiles(cartPath, scriptPath, {
     seed: parseSeed(args.seed),
     steps,
+    warn: (w) => process.stderr.write(`warning: ${w}\n`),
     onFrame: ({ n, rgba }) => {
       if (want(n)) wrote(writePicture(outDir, frameName(n), rgba(), scale));
     },
@@ -45,10 +46,13 @@ async function main() {
   return 0;
 }
 
+// exitCode, not exit(): exit() would cut a piped stdout short (at 64 KiB).
 main().then(
-  (code) => process.exit(code),
+  (code) => {
+    process.exitCode = code;
+  },
   (e) => {
     process.stderr.write(`step: ${e.message}\n`);
-    process.exit(2);
+    process.exitCode = 2;
   },
 );
