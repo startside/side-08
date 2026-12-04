@@ -1376,6 +1376,31 @@ scenario('held, the begin hook while the module fails: the context made, nothing
   check(err && page.audio.contexts.length === 1 && page.rafs === 0 && page.stats.pulled === 0, `begin() rejected (${err && err.message}); ${page.audio.contexts.length} context made at begin(), ${page.rafs} frames asked for, ${page.stats.pulled} pulled`);
 });
 
+scenario('a closed context let go: the next one has not run, so its refused resume is not said', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(2);
+  const first = page.audio.ctx;
+  check(first.state === 'running', `the first context ran (${first.state})`);
+  await first.close();
+  page.run(0.5);
+  page.audio.refuseResume = true; // the new context's first resume() is refused: it never runs
+  await page.gesture(); // the closed one let go, another made
+  page.run(0.5);
+  const second = page.audio.ctx;
+  check(second !== first && second.state === 'suspended', `a new context (${page.audio.contexts.length} made), ${second.state}`);
+  page.rt.suspend();
+  await tick();
+  page.audio.refuseResume = true;
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  const msgs = page.context.pico8_state.system_messages;
+  check(!msgs.some((x) => /could not resume/.test(x)), `said: ${msgs.filter((x) => /could not resume/.test(x)).length} (the context that ran was let go)`);
+  await page.gesture();
+  page.run(1);
+  check(second.state === 'running' && page.stats.mode === 'output', `the next gesture: the context ${second.state}, mode ${page.stats.mode}`);
+});
+
 // --- run ---------------------------------------------------------------------------
 
 const only = process.argv[2];

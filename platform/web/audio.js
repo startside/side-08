@@ -95,9 +95,13 @@
 // for it: the intent, not the state of the moment, since a context changes
 // state only once suspend() or resume() resolves); refused (or not running a
 // second after the latest resume()), the sound waits for the next gesture, as
-// at the start, said in system_messages when the context had run. The watch starts again. The queue starts empty: the
-// first step refills its target, one pull, as after a hidden page; the time
-// away was dropped by the loop (info.dropped), so nothing is caught up.
+// at the start, said in system_messages when the context had run. A gesture
+// made while suspended, acted on at resume, makes its own ctx.resume() the
+// latest: it replaces the resume hook's, so if both are refused nothing is
+// said and the sound waits for the next gesture. The watch starts again.
+// The queue starts empty: the first step refills its target, one pull, as
+// after a hidden page; the time away was dropped by the loop
+// (info.dropped), so nothing is caught up.
 //
 // --- What it gives --------------------------------------------------------------
 //   window.side08Audio.stats(): { mode ('output' or 'time'), context (its state
@@ -325,6 +329,7 @@
     ctx = null;
     ours = false;
     wanted = false;
+    ran = false; // the next context has not run
     gain = null;
     node = null;
     rep = null;
