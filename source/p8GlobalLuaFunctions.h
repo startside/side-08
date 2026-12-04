@@ -184,15 +184,24 @@ end
 ▥ = 0x5555.8
 
 function menuitem(index, label, callback)
+    --the low byte is the slot; the high byte lists buttons that must not run the item,
+    --as btn() bits (1|0x300: slot 1, left and right ignored)
+    local mask = (flr(index) >> 8) & 0xff
+    index = flr(index) & 0xff
+
     --only 5 open slots
     if index < 1 or index > 5 then return end
 
-    if not label or not callback then
-        callback = nil
+    local item = __f08_menu_items[index]
+    if not label then
+        item[1], item[2], item[3] = nil, nil, 0
+        return
     end
 
-    __f08_menu_items[index][1] = label
-    __f08_menu_items[index][2] = callback
+    --a label alone changes the label and keeps the callback
+    item[1] = label
+    if callback then item[2] = callback end
+    item[3] = mask
 end
 
 function __addbreadcrumb(label, carttoload)
@@ -258,7 +267,7 @@ function __f08_menu_update()
 		end
 		
         toexec = __f08_menu_items[__f08_menu_selected]
-        if toexec and toexec[2] then
+        if toexec and toexec[2] and (bval & ~(toexec[3] or 0)) ~= 0 then
             local toexec_result = toexec[2](bval)
 			
             if __f08_menu_selected > 0 and __f08_menu_selected < 6 and allowreturn and not toexec_result then

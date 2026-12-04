@@ -106,6 +106,57 @@ TEST_CASE("Pause menu exit items") {
         CHECK(vm->GetFrameCount() > 1);
     }
 
+    SUBCASE("a cart's items, with the button mask in the index") {
+        vm->SetPauseMenuExits(false);
+        REQUIRE(vm->LoadCart("cliptest.p8", false));
+        vm->vm_run();
+        vm->Step();
+
+        //as Prism Planet's (770 = 0x302: slot 2, left and right ignored) and Moss Moss's (a
+        //label alone, from its own callback, keeps the callback), as PICO-8 0.2.7 does
+        REQUIRE(vm->ExecuteLua(
+            "masked, plain, plainb = 0, 0, nil "
+            "menuitem(1 | 0x300, \"masked\", function(b) masked += 1 end) "
+            "menuitem(2, \"plain\", function(b) plain += 1 plainb = b menuitem(2, \"plain \"..plain) end)",
+            ""));
+
+        vm->togglePauseMenu();
+        vm->Step();
+
+        //continue, masked, plain, reset cart
+        CHECK(graphics->pget(60, 41) == 7);
+
+        pressInPauseMenu(stubHost, vm, P8_KEY_DOWN);
+        pressInPauseMenu(stubHost, vm, P8_KEY_RIGHT);
+        pressInPauseMenu(stubHost, vm, P8_KEY_LEFT);
+        CHECK(vm->ExecuteLua("function f() return masked == 0 end", "f"));
+        CHECK(vm->IsPaused());
+
+        //left and right run the plain item and keep the menu open, again after its label changed
+        pressInPauseMenu(stubHost, vm, P8_KEY_DOWN);
+        pressInPauseMenu(stubHost, vm, P8_KEY_RIGHT);
+        CHECK(vm->ExecuteLua("function f() return plain == 1 and plainb == 2 end", "f"));
+        pressInPauseMenu(stubHost, vm, P8_KEY_LEFT);
+        CHECK(vm->ExecuteLua("function f() return plain == 2 and plainb == 1 end", "f"));
+        CHECK(vm->IsPaused());
+
+        //X runs the masked item and closes the menu
+        pressInPauseMenu(stubHost, vm, P8_KEY_UP);
+        stubHost->stubInput(P8_KEY_X, P8_KEY_X);
+        vm->Step();
+        CHECK(vm->ExecuteLua("function f() return masked == 1 end", "f"));
+        CHECK_FALSE(vm->IsPaused());
+
+        //no label: the item goes
+        REQUIRE(vm->ExecuteLua("menuitem(1 | 0x300)", ""));
+        stubHost->stubInput(0, 0);
+        vm->Step();
+        vm->togglePauseMenu();
+        vm->Step();
+        CHECK(graphics->pget(60, 46) == 7);
+        CHECK(graphics->pget(60, 41) != 7);
+    }
+
     stubHost->stubInput(0, 0);
 
     delete vm;
