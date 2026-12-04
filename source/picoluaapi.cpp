@@ -1467,6 +1467,44 @@ int resetcart(lua_State *L) {
     return 0;
 }
 
+//the pause menu's view of the host: options shown, quit handled, fullscreen
+//handled, fullscreen on, joysticks, sound on, volume (0-8)
+int menuhost(lua_State *L) {
+    lua_pushboolean(L, _vmForLuaApi->GetPauseMenuOptions());
+    lua_pushboolean(L, _vmForLuaApi->GetHostQuit());
+    lua_pushboolean(L, _vmForLuaApi->GetHostFullscreen());
+    lua_pushboolean(L, _vmForLuaApi->GetFullscreen());
+    lua_pushnumber(L, _vmForLuaApi->GetJoystickCount());
+    lua_pushboolean(L, _vmForLuaApi->GetSoundOn());
+    lua_pushnumber(L, _vmForLuaApi->GetVolume());
+    return 7;
+}
+
+//__f08_set_sound(on, volume): the menu changed the sound settings
+int menusetsound(lua_State *L) {
+    bool on = lua_toboolean(L, 1);
+    int volume = (int)lua_tonumber(L, 2);
+    if (on != _vmForLuaApi->GetSoundOn() || volume != _vmForLuaApi->GetVolume()) {
+        _vmForLuaApi->SetSoundOn(on);
+        _vmForLuaApi->SetVolume(volume);
+        _vmForLuaApi->AddMenuEvent(Vm::MenuEventSound);
+    }
+    return 0;
+}
+
+//__f08_menu_event(bits): quit (1) or fullscreen (2) chosen, for the host
+int menuevent(lua_State *L) {
+    _vmForLuaApi->AddMenuEvent((int)lua_tonumber(L, 1) & (Vm::MenuEventQuit | Vm::MenuEventFullscreen));
+    return 0;
+}
+
+//__f08_menu_backdrop(x0, y0, x1, y1)
+int menubackdrop(lua_State *L) {
+    _vmForLuaApi->PauseMenuBackdrop((int)lua_tonumber(L, 1), (int)lua_tonumber(L, 2),
+        (int)lua_tonumber(L, 3), (int)lua_tonumber(L, 4));
+    return 0;
+}
+
 
 int getsetting(lua_State *L) {
     //get setting from host

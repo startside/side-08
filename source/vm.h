@@ -60,6 +60,25 @@ class Vm {
     vector<string> _cartList;
     bool _pauseMenuExits;
 
+    //the pause menu as PICO-8 0.2.x draws it: the cart's screen kept when it
+    //opens (redrawn under the menu every frame, given back when it closes), the
+    //cart's screen palette, and the rectangle the menu darkened
+    uint8_t _pauseScreen[128 * 64];
+    uint8_t _pauseScreenPalette[16];
+    int _pauseRect[4];
+    bool _pauseRectSet;
+
+    //what the host gives the menu (OPTIONS, QUIT, FULLSCREEN, the joysticks),
+    //the player's sound settings (kept across carts) and the menu's events
+    bool _pauseMenuOptions;
+    bool _hostQuit;
+    bool _hostFullscreen;
+    bool _fullscreen;
+    int _joystickCount;
+    bool _soundOn;
+    int _volume;
+    int _menuEvents;
+
     bool loadCart(Cart* cart);
     void refuseCartdata(string message);
     void vm_reload(int destaddr, int sourceaddr, int len, Cart* cart);
@@ -119,6 +138,46 @@ class Vm {
     void togglePauseMenu();
     void SetPauseMenuExits(bool show);
     bool IsPaused();
+
+    //the pause menu's OPTIONS item (SOUND, VOLUME, CONTROLS, BACK), off by default:
+    //the host applies the sound settings (GetSoundOn, GetVolume)
+    void SetPauseMenuOptions(bool show);
+    bool GetPauseMenuOptions();
+    //QUIT, last in the menu, and FULLSCREEN, in OPTIONS after VOLUME: shown only
+    //when the host handles them; choosing them is an event for the host
+    //(TakeMenuEvents), the core does nothing else
+    void SetHostQuit(bool handled);
+    bool GetHostQuit();
+    void SetHostFullscreen(bool handled);
+    bool GetHostFullscreen();
+    //what FULLSCREEN shows (ON/OFF): the host's state
+    void SetFullscreen(bool on);
+    bool GetFullscreen();
+    //the "<n> JOYSTICKS DETECTED" of the CONTROLS screen
+    void SetJoystickCount(int count);
+    int GetJoystickCount();
+    //SOUND (on/off) and VOLUME (0 to PauseMenuVolumeSteps), one state for the
+    //menu and the host
+    static constexpr int PauseMenuVolumeSteps = 8;
+    void SetSoundOn(bool on);
+    bool GetSoundOn();
+    void SetVolume(int steps);
+    int GetVolume();
+    //the menu's events since the last call, cleared by it
+    static constexpr int MenuEventQuit = 1;
+    static constexpr int MenuEventFullscreen = 2;
+    static constexpr int MenuEventSound = 4;
+    void AddMenuEvent(int events);
+    int TakeMenuEvents();
+
+    //the menu's backdrop: the cart's screen as it was when the menu opened,
+    //with x0,y0-x1,y1 darkened (PICO-8: colours 0 and 1 go black, all others
+    //dark blue, as the cart's screen palette shows them)
+    void PauseMenuBackdrop(int x0, int y0, int x1, int y1);
+    //while the menu is open: the rectangle the menu darkened (false before it
+    //drew one), and the cart's screen palette, for the pixels outside it
+    bool GetPauseMenuRect(int* rect);
+    uint8_t* GetPausedScreenPaletteMap();
 
     std::string getSerializedCartData();
     void deserializeCartDataToMemory(std::string cartDataStr);

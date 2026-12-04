@@ -105,6 +105,10 @@ int loadsettingscart(lua_State *L);
 int togglepausemenu(lua_State *L);
 int ispaused(lua_State *L);
 int resetcart(lua_State *L);
+int menuhost(lua_State *L);
+int menusetsound(lua_State *L);
+int menuevent(lua_State *L);
+int menubackdrop(lua_State *L);
 
 //settings functions
 

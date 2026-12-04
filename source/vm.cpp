@@ -23,6 +23,7 @@
 #include "hostVmShared.h"
 #include "emojiconversion.h"
 #include "filehelpers.h"
+#include "nibblehelpers.h"
 
 #include "NoLabel.h"
 
@@ -57,6 +58,10 @@ bool _initializeLuaState(lua_State* luaState) {
     lua_register(luaState, "__togglepausemenu", togglepausemenu);
     lua_register(luaState, "__ispaused", ispaused);
     lua_register(luaState, "__resetcart", resetcart);
+    lua_register(luaState, "__f08_menu_host", menuhost);
+    lua_register(luaState, "__f08_set_sound", menusetsound);
+    lua_register(luaState, "__f08_menu_event", menuevent);
+    lua_register(luaState, "__f08_menu_backdrop", menubackdrop);
     lua_register(luaState, "__load", load);
 	
     //settings
@@ -259,6 +264,18 @@ Vm::Vm(
     _pauseMenu = false;
     _pauseMenuExits = true;
     _clearInputOnResume = false;
+    memset(_pauseScreen, 0, sizeof(_pauseScreen));
+    memset(_pauseScreenPalette, 0, sizeof(_pauseScreenPalette));
+    memset(_pauseRect, 0, sizeof(_pauseRect));
+    _pauseRectSet = false;
+    _pauseMenuOptions = false;
+    _hostQuit = false;
+    _hostFullscreen = false;
+    _fullscreen = false;
+    _joystickCount = 0;
+    _soundOn = true;
+    _volume = PauseMenuVolumeSteps;
+    _menuEvents = 0;
     memset(_drawStateCopy, 0, sizeof(drawState_t));
     
     if (graphics == nullptr) {
@@ -552,6 +569,10 @@ void Vm::togglePauseMenu(){
         //save old draw state
         //0x5f00-0x5f3f - 64 bytes
         memcpy(_drawStateCopy, &_memory->drawState, 64);
+        //and the cart's screen, which the menu draws over every frame
+        memcpy(_pauseScreen, _memory->screenBuffer, sizeof(_pauseScreen));
+        memcpy(_pauseScreenPalette, _memory->drawState.screenPaletteMap, 16);
+        _pauseRectSet = false;
 
         _graphics->pal();
         _graphics->fillp(0);
@@ -561,10 +582,29 @@ void Vm::togglePauseMenu(){
 
         // Pause audio
         _audio->setPaused(true);
+
+        //the menu opens on CONTINUE
+        if (_luaState != nullptr) {
+            lua_getglobal(_luaState, "__f08_menu_open");
+            if (lua_isfunction(_luaState, -1)) {
+                if (lua_pcall(_luaState, 0, 0, 0) != LUA_OK) {
+                    Logger_Write("Error: %s\n", lua_tostring(_luaState, -1));
+                    lua_pop(_luaState, 1);
+                }
+            }
+            else {
+                lua_pop(_luaState, 1);
+            }
+        }
     }
     else{
         //restore old draw state
         memcpy(&_memory->drawState, _drawStateCopy, 64);
+        //the cart gets its own screen back, not the menu
+        if (_pauseRectSet) {
+            memcpy(_memory->screenBuffer, _pauseScreen, sizeof(_pauseScreen));
+        }
+        _pauseRectSet = false;
         // Clear input on next update so the button press that closed the menu
         // doesn't get passed to the cart
         _clearInputOnResume = true;
@@ -582,6 +622,71 @@ void Vm::SetPauseMenuExits(bool show){
 
 bool Vm::IsPaused(){
     return _pauseMenu;
+}
+
+void Vm::SetPauseMenuOptions(bool show){ _pauseMenuOptions = show; }
+bool Vm::GetPauseMenuOptions(){ return _pauseMenuOptions; }
+void Vm::SetHostQuit(bool handled){ _hostQuit = handled; }
+bool Vm::GetHostQuit(){ return _hostQuit; }
+void Vm::SetHostFullscreen(bool handled){ _hostFullscreen = handled; }
+bool Vm::GetHostFullscreen(){ return _hostFullscreen; }
+void Vm::SetFullscreen(bool on){ _fullscreen = on; }
+bool Vm::GetFullscreen(){ return _fullscreen; }
+
+void Vm::SetJoystickCount(int count){
+    _joystickCount = count < 0 ? 0 : count;
+}
+
+int Vm::GetJoystickCount(){ return _joystickCount; }
+void Vm::SetSoundOn(bool on){ _soundOn = on; }
+bool Vm::GetSoundOn(){ return _soundOn; }
+
+void Vm::SetVolume(int steps){
+    _volume = steps < 0 ? 0 : steps > PauseMenuVolumeSteps ? PauseMenuVolumeSteps : steps;
+}
+
+int Vm::GetVolume(){ return _volume; }
+void Vm::AddMenuEvent(int events){ _menuEvents |= events; }
+
+int Vm::TakeMenuEvents(){
+    int events = _menuEvents;
+    _menuEvents = 0;
+    return events;
+}
+
+void Vm::PauseMenuBackdrop(int x0, int y0, int x1, int y1){
+    if (!_pauseMenu) {
+        return;
+    }
+    memcpy(_memory->screenBuffer, _pauseScreen, sizeof(_pauseScreen));
+    x0 = x0 < 0 ? 0 : x0;
+    y0 = y0 < 0 ? 0 : y0;
+    x1 = x1 > 127 ? 127 : x1;
+    y1 = y1 > 127 ? 127 : y1;
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            uint8_t shown = _pauseScreenPalette[getPixelNibble(x, y, _memory->screenBuffer)] & 0x8f;
+            bool dark = shown == 0 || shown == 1 || shown == 128 || shown == 129;
+            setPixelNibble(x, y, dark ? 0 : 1, _memory->screenBuffer);
+        }
+    }
+    _pauseRect[0] = x0;
+    _pauseRect[1] = y0;
+    _pauseRect[2] = x1;
+    _pauseRect[3] = y1;
+    _pauseRectSet = x0 <= x1 && y0 <= y1;
+}
+
+bool Vm::GetPauseMenuRect(int* rect){
+    if (!_pauseMenu || !_pauseRectSet) {
+        return false;
+    }
+    memcpy(rect, _pauseRect, sizeof(_pauseRect));
+    return true;
+}
+
+uint8_t* Vm::GetPausedScreenPaletteMap(){
+    return _pauseScreenPalette;
 }
 
 

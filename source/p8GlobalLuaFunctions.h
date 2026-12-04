@@ -223,97 +223,224 @@ __f08_menu_items = {
     {"exit to settings", __loadsettingscart}
 }
 
-__f08_menu_selected = 0
+--the pause menu, as PICO-8 0.2.x's web player draws it: pages 0 (the menu),
+--1 (OPTIONS) and 2 (CONTROLS); the selection counts from 1 on the page shown
+__f08_menu_page = 0
+__f08_menu_selected = 1
 
 --the exits lead to fake-08's own carts, a host may hide them
 function __f08_show_exit_items(show)
     __f08_menu_items[7] = show and {"exit to menu", __loaddefaultcart} or {nil, nil}
     __f08_menu_items[8] = show and {"exit to settings", __loadsettingscart} or {nil, nil}
-    __f08_menu_selected = 0
+    __f08_menu_page = 0
+    __f08_menu_selected = 1
+end
+
+--called by the core when the menu opens: it opens on CONTINUE
+function __f08_menu_open()
+    __f08_menu_page = 0
+    __f08_menu_selected = 1
+end
+
+local function __f08_menu_close()
+    __f08_menu_page = 0
+    __f08_menu_selected = 1
+    __togglepausemenu()
+end
+
+--the page's items: {label, action, the cart's or core's item}; then the
+--host's settings
+local function __f08_menu_list()
+    local opts, quit, fshost, fs, joy, son, vol = __f08_menu_host()
+    local list = {}
+    local function item(label, act, it)
+        list[#list + 1] = {tostr(label), act, it}
+    end
+    if __f08_menu_page == 1 then
+        item(son and "sound:on" or "sound:off", "sound")
+        item("volume:", "volume")
+        if fshost then
+            item(fs and "fullscreen:on" or "fullscreen:off", "fullscreen")
+        end
+        item("controls", "controls")
+        item("back", "back")
+    else
+        item(__f08_menu_items[0][1], "continue")
+        for i = 1, 5 do
+            local it = __f08_menu_items[i]
+            if it[1] then item(it[1], "cart", it) end
+        end
+        if opts then item("options", "options") end
+        for i = 6, 8 do
+            local it = __f08_menu_items[i]
+            if it[1] then item(it[1], "core", it) end
+        end
+        if quit then item("quit", "quit") end
+    end
+    return list, son, vol, joy
 end
 
 function __f08_menu_update()
-    local lastitem = 0
-    for i=0, 8, 1 do
-        if __f08_menu_items[i][1] then lastitem = i end
+    --CONTROLS: only the pause button (the core's) leaves it, closing the menu
+    if __f08_menu_page == 2 then return end
+
+    local list, son, vol = __f08_menu_list()
+    local n = #list
+    if __f08_menu_selected > n then __f08_menu_selected = n end
+
+    if btnp(3) and __f08_menu_selected < n then
+        __f08_menu_selected = __f08_menu_selected + 1
+    end
+    if btnp(2) and __f08_menu_selected > 1 then
+        __f08_menu_selected = __f08_menu_selected - 1
     end
 
-    if btnp(3) and __f08_menu_selected < lastitem then
-        repeat
-            __f08_menu_selected = __f08_menu_selected + 1
-        until __f08_menu_items[__f08_menu_selected][1] ~= nil
-    end
+    local ox = btnp(4) or btnp(5)
+    local lr = 0
+    if btnp(0) then lr = 1 elseif btnp(1) then lr = 2 end
+    if not ox and lr == 0 then return end
 
-    if btnp(2) and __f08_menu_selected > 0 then
-        repeat
-            __f08_menu_selected = __f08_menu_selected - 1
-        until __f08_menu_items[__f08_menu_selected][1] ~= nil
-    end
-
-    if btnp(0) or btnp(1) or btnp(4) or btnp(5) then
-		local bval = 0
-		local allowreturn = false
-		
-		if btnp(4) or btnp(5) then
-			bval = 16+32+64
-			allowreturn = true
-		else
-			if btnp(0) then 
-				bval = 1 
-			elseif btnp(1) then 
-				bval = 2			
-			end
-			
-		end
-		
-        toexec = __f08_menu_items[__f08_menu_selected]
-        if toexec and toexec[2] and (bval & ~(toexec[3] or 0)) ~= 0 then
-            local toexec_result = toexec[2](bval)
-			
-            if __f08_menu_selected > 0 and __f08_menu_selected < 6 and allowreturn and not toexec_result then
-                __f08_menu_selected = 0
-                __togglepausemenu()
-            end
+    local it = list[__f08_menu_selected]
+    local act = it[2]
+    if act == "cart" then
+        --the high byte of menuitem()'s index lists buttons that don't run it
+        local c = it[3]
+        local bval = ox and 16+32+64 or lr
+        if c[2] and (bval & ~(c[3] or 0)) ~= 0 then
+            local result = c[2](bval)
+            if ox and not result then __f08_menu_close() end
+        end
+    elseif act == "volume" then
+        if lr > 0 then
+            __f08_set_sound(son, mid(0, vol + (lr == 2 and 1 or -1), 8))
+        end
+    elseif not ox then
+        return
+    elseif act == "continue" then
+        __f08_menu_close()
+    elseif act == "core" then
+        --reset cart, fake-08's exits, a breadcrumb
+        if it[3][2] then it[3][2]() end
+    elseif act == "options" then
+        __f08_menu_page = 1
+        __f08_menu_selected = 1
+    elseif act == "quit" then
+        __f08_menu_event(1)
+    elseif act == "sound" then
+        __f08_set_sound(not son, vol)
+    elseif act == "fullscreen" then
+        __f08_menu_event(2)
+    elseif act == "controls" then
+        __f08_menu_page = 2
+    elseif act == "back" then
+        __f08_menu_page = 0
+        local main = __f08_menu_list()
+        __f08_menu_selected = 1
+        for i = 1, #main do
+            if main[i][2] == "options" then __f08_menu_selected = i end
         end
     end
+end
 
+--a key cap, 7x7: its face (7, 8 while held), its symbol in 5, its side in 13;
+--the corners left as they are
+local __f08_caps = {
+    "011111011", "110111110", "010111111", "111111010", "111101111", "101010101"
+}
+local function __f08_cap(x, y, b, held)
+    local face = held and 8 or 7
+    rectfill(x + 1, y, x + 5, y + 4, face)
+    rectfill(x, y + 1, x + 6, y + 3, face)
+    pset(x, y + 4, 13)
+    pset(x + 6, y + 4, 13)
+    rectfill(x, y + 5, x + 6, y + 5, 13)
+    rectfill(x + 1, y + 6, x + 5, y + 6, 13)
+    local s = __f08_caps[b + 1]
+    for i = 0, 8 do
+        if sub(s, i + 1, i + 1) == "1" then pset(x + 2 + i % 3, y + 1 + flr(i / 3), 5) end
+    end
+end
+
+--a player's badge, 9x7 in 14, its text cut out: what is under shows through
+local function __f08_badge(x, y, s)
+    local under = {}
+    for i = 0, 62 do under[i] = pget(x + i % 9, y + flr(i / 9)) end
+    rectfill(x, y, x + 8, y + 6, 14)
+    print(s, x + 1, y + 1, 0)
+    for i = 0, 62 do
+        if pget(x + i % 9, y + flr(i / 9)) == 0 then pset(x + i % 9, y + flr(i / 9), under[i]) end
+    end
+end
+
+local function __f08_controls_draw(joy)
+    __f08_menu_backdrop(18, 18, 109, 109)
+    rect(19, 19, 108, 108, 7)
+    print("button", 38, 22, 14)
+    print("key", 76, 22, 14)
+    line(38, 28, 68, 28, 14)
+    line(76, 28, 102, 28, 14)
+    --player 1, then player 2: the arrows, the badge, O and X; held buttons lit
+    for p = 0, 1 do
+        local y = 33 + p * 27
+        for b = 0, 3 do __f08_cap(37 + b * 8, y, b, btn(b, p)) end
+        __f08_badge(25, y + 5, "p" .. (p + 1))
+        __f08_cap(37, y + 11, 4, btn(4, p))
+        __f08_cap(45, y + 11, 5, btn(5, p))
+    end
+    print("cursors", 76, 34, 13)
+    print("z x/c v", 76, 44, 13)
+    line(23, 55, 104, 55, 13)
+    print("s f e d", 76, 61, 13)
+    print("tab q w", 76, 72, 13)
+    line(23, 82, 104, 82, 13)
+    print("pause menu: p", 26, 86, 13)
+    print("/", 78, 86, 5)
+    print("enter", 82, 86, 13)
+    line(23, 94, 104, 94, 13)
+    print(joy .. " joysticks detected", 24, 99, 13)
 end
 
 function __f08_menu_draw()
-    local menuwidth = 82
-    local itemcount = 0
-    for i=0, 8, 1 do
-        item = __f08_menu_items[i]
-        if item and item[1] then
-            itemcount = itemcount + 1
-        end
+    local list, son, vol, joy = __f08_menu_list()
+    if __f08_menu_page == 2 then return __f08_controls_draw(joy) end
+
+    local n = #list
+    --80 wide, wider for a long label
+    local maxw = 0
+    for i = 1, n do
+        if #list[i][1] * 4 > maxw then maxw = #list[i][1] * 4 end
     end
-    local menuheight = 8 + itemcount*10
-    local menux = (128 - menuwidth) / 2
-    local menuy = (128 - menuheight) / 2
+    local w = max(80, maxw + 20)
+    local h = n * 8 + 8
+    local x0 = flr((128 - w) / 2)
+    local y0 = flr((128 - h) / 2)
+    __f08_menu_backdrop(x0 - 1, y0 - 1, x0 + w, y0 + h)
+    rect(x0, y0, x0 + w - 1, y0 + h - 1, 7)
 
-    rectfill(menux, menuy, menux + menuwidth, menuy + menuheight, 0)
-    rect(menux+1, menuy+1, menux + menuwidth-1, menuy + menuheight-1, 7)
-    local itemx = menux + 8
-    local itemy = menuy + 6
-    local itemidx = 0
-
-    for i=0, 8, 1 do
-        item = __f08_menu_items[i]
-        if item and item[1] then
-            print(item[1], itemx, itemy, 7)
-            
-            --draw selection indicator
-            if itemidx == __f08_menu_selected then
-                line(itemx-5, itemy, itemx-5, itemy+4, 7)
-                line(itemx-4, itemy+1, itemx-4, itemy+3, 7)
-                pset(itemx-3, itemy+2, 7)
-            end
-
-            itemy = itemy + 10
+    for i = 1, n do
+        local y = y0 + 6 + (i - 1) * 8
+        local x = x0 + 10
+        --the item selected: the cursor, and its line one pixel to the right
+        if i == __f08_menu_selected then
+            x = x + 1
+            line(x0 + 4, y, x0 + 4, y + 4, 7)
+            line(x0 + 5, y + 1, x0 + 5, y + 3, 7)
+            pset(x0 + 6, y + 2, 7)
         end
-
-        itemidx = itemidx + 1
+        print(list[i][1], x, y, 7)
+        --the volume, 8 steps: blocks (dots when the sound is off), then dashes
+        if list[i][2] == "volume" then
+            for k = 0, 7 do
+                local cx = x + 32 + k * 4
+                if k >= vol then
+                    line(cx, y + 2, cx + 2, y + 2, 7)
+                elseif son then
+                    rectfill(cx, y, cx + 2, y + 4, 7)
+                else
+                    rect(cx, y + 1, cx + 2, y + 3, 7)
+                end
+            end
+        end
     end
 end
 
