@@ -1,73 +1,37 @@
-// Phase 1's proof: the core steps a cart in WebAssembly as it does natively.
+// The C side's proof (phases 1-4): every function of api.h, native and in Node.
 //
-//   node platform/web/test/proof.mjs [steps]
+//   node platform/web/test/proof.mjs
 //
-// Three wasm builds play the same sequences as dist/side08-native
-// (test/native.cpp), and every hash must equal native's:
-//   - side08.node.js + .wasm, built for Node;
-//   - side08.js + side08.wasm, the page build (web, worker), its wasm fetched
-//     through a stand-in for the browser's fetch() that reads dist/;
-//   - side08.single.js, the page build with the wasm inside (base64).
-// The page builds run in Node unchanged: nothing in them needs a browser before
-// a canvas or a sound is asked for, which this API doesn't do yet.
-//
-// Sequences, each with two seeds (srand(1), srand(2)):
-//   - before any load, step and reset return 0;
-//   - load, seed, N steps, hash; reset, N steps, hash: equal to native's, the
-//     two hashes equal (the seed holds through the reset), frame counts N;
-//     the two seeds draw two frames;
-//   - memgrowtest.p8: the same, and the wasm memory grew;
-//   - reloadeachframe.p8 "junk": N/2 steps, bytes that are not a cart are
-//     loaded (refused, 0), N/2 steps: the frame is the one without the junk load,
-//     the old cart kept running; reset still restarts it.
-// Exits 1 on any failure.
+// Each scenario is a script of commands (driver.mjs). It runs on the native
+// build (dist/side08-native, test/native.cpp) and on three wasm builds:
+//   - node    side08.node.js + .wasm, built for Node;
+//   - page    side08.js + side08.wasm, the page build (web, worker), its wasm
+//             fetched through a stand-in for the browser's fetch() that reads dist/;
+//   - single  side08.single.js, the page build with the wasm inside (base64).
+// Every build must print exactly native's lines; then the scenario's checks run
+// on them. Exits 1 on any failure.
 
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { run } from './driver.mjs';
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.resolve(here, '..');
 const root = path.resolve(web, '../..');
 const dist = path.join(web, 'dist');
-const carts = path.join(root, 'test/carts');
 
-const steps = Number(process.argv[2] ?? 60);
-const seeds = [0x10000, 0x20000];
-const notACart = new TextEncoder().encode('this is not a cart, neither .p8 nor .p8.png\0');
+// --- builds ------------------------------------------------------------------
 
-const cases = [
-  { cart: 'seedtest.p8' },
-  { cart: 'memgrowtest.p8', grows: true },
-  { cart: 'reloadeachframe.p8' },
-  { cart: 'reloadeachframe.p8', junk: true },
-];
-
-const hex = (n) => (n >>> 0).toString(16).padStart(8, '0');
-
-// FNV-1a over the RGBA bytes read from the module's memory, computed here in
-// JavaScript: checks the frame the page would draw, not only the C helper.
-function fnv1a(bytes) {
-  let h = 0x811c9dc5;
-  for (const b of bytes) {
-    h ^= b;
-    h = Math.imul(h, 0x01000193);
-  }
-  return hex(h);
-}
-
-// The page build fetches side08.wasm by URL; Node's fetch() can't read files.
 async function withDiskFetch(fn) {
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
-    const name = path.basename(String(url));
-    return new Response(readFileSync(path.join(dist, name)), {
+  globalThis.fetch = async (url) =>
+    new Response(readFileSync(path.join(dist, path.basename(String(url)))), {
       headers: { 'Content-Type': 'application/wasm' },
     });
-  };
   try {
     return await fn();
   } finally {
@@ -76,125 +40,375 @@ async function withDiskFetch(fn) {
 }
 
 const builds = [
-  { label: 'node  ', file: 'side08.node.js' },
-  { label: 'page  ', file: 'side08.js', diskFetch: true },
-  { label: 'single', file: 'side08.single.js' },
+  { name: 'node', file: 'side08.node.js' },
+  { name: 'page', file: 'side08.js', diskFetch: true },
+  { name: 'single', file: 'side08.single.js' },
 ];
 
 async function instantiate(build) {
   const create = require(path.join(dist, build.file));
-  return build.diskFetch ? withDiskFetch(() => create()) : create();
+  const opts = { print: () => {}, printErr: () => {} }; // a cart's printh()
+  return build.diskFetch ? withDiskFetch(() => create(opts)) : create(opts);
 }
 
-async function runWasm(build, c, cartBytes, seed) {
-  const m = await instantiate(build);
-  if (!m._side08_init()) throw new Error('side08_init failed');
-  const heapBefore = m.HEAPU8.length;
+function runNative(script) {
+  const out = execFileSync(path.join(dist, 'side08-native'), [], { input: script, encoding: 'utf8', cwd: root });
+  return out.split('\n').filter((l) => l.startsWith('> ')).map((l) => l.slice(2));
+}
 
-  const load = (bytes) => {
-    const ptr = m._side08_alloc(bytes.length);
-    m.HEAPU8.set(bytes, ptr);
-    const ok = m._side08_load_cart(ptr, bytes.length);
-    m._side08_free(ptr);
-    return ok;
-  };
-  // A fresh view on every read: memory may have grown in the call before.
-  const frame = () => {
-    const c = hex(m._side08_frame_hash());
-    const p = m._side08_frame_rgba();
-    const js = fnv1a(m.HEAPU8.subarray(p, p + 128 * 128 * 4));
-    if (js !== c) throw new Error(`hash in C ${c} differs from hash in JS ${js}`);
-    return c;
-  };
+// --- helpers -------------------------------------------------------------------
 
-  const stepBeforeLoad = m._side08_step();
-  const resetBeforeLoad = m._side08_reset();
-  if (!load(cartBytes)) throw new Error('cart did not load');
-  m._side08_set_seed(seed);
-  let junkLoad = -1;
-  if (c.junk) {
-    for (let i = 0; i < Math.floor(steps / 2); i++) m._side08_step();
-    junkLoad = load(notACart);
-    for (let i = Math.floor(steps / 2); i < steps; i++) m._side08_step();
-  } else {
-    for (let i = 0; i < steps; i++) m._side08_step();
+const value = (lines, prefix, nth = 0) => {
+  const found = lines.filter((l) => l.startsWith(prefix + ' '));
+  if (nth < 0) nth = found.length + nth;
+  return found[nth]?.slice(prefix.length + 1);
+};
+const values = (lines, prefix) => lines.filter((l) => l.startsWith(prefix + ' ')).map((l) => l.slice(prefix.length + 1));
+
+// A save's text: 64 numbers (16.16), 8 hex digits each, 8 a line.
+function saveText(nums) {
+  const all = [...nums, ...Array(64 - nums.length).fill(0)];
+  let s = '';
+  for (let r = 0; r < 8; r++) {
+    s += all.slice(r * 8, r * 8 + 8).map((n) => ((n * 65536) >>> 0).toString(16).padStart(8, '0')).join('') + '\n';
   }
-  const hash = frame();
-  const frames = m._side08_frame_count();
+  return s;
+}
+const esc = (s) => s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/ /g, '\\s');
 
-  const reset = m._side08_reset();
-  for (let i = 0; i < steps; i++) m._side08_step();
-  const resetHash = frame();
-  const resetFrames = m._side08_frame_count();
-
-  return {
-    seed, steps, stepBeforeLoad, resetBeforeLoad, junkLoad, hash, frames, reset, resetHash, resetFrames,
-    heapBefore, heapAfter: m.HEAPU8.length,
-  };
+// The screen mode transforms of api.h, on an indexed frame (hex string).
+function transform(hex, mode) {
+  const src = Buffer.from(hex, 'hex');
+  const outb = Buffer.alloc(128 * 128);
+  for (let y = 0; y < 128; y++) {
+    for (let x = 0; x < 128; x++) {
+      let sx = x;
+      let sy = y;
+      const mx = x < 64 ? x : 127 - x;
+      const my = y < 64 ? y : 127 - y;
+      switch (mode) {
+        case 1: sx = x >> 1; break;
+        case 2: sy = y >> 1; break;
+        case 3: sx = x >> 1; sy = y >> 1; break;
+        case 5: sx = mx; break;
+        case 6: sy = my; break;
+        case 7: sx = mx; sy = my; break;
+        case 129: sx = 127 - x; break;
+        case 130: sy = 127 - y; break;
+        case 131: case 134: sx = 127 - x; sy = 127 - y; break;
+        case 133: sx = y; sy = 127 - x; break;
+        case 135: sx = 127 - y; sy = x; break;
+      }
+      outb[y * 128 + x] = src[sy * 128 + sx];
+    }
+  }
+  return outb.toString('hex');
 }
 
-function runNative(c, seed) {
-  const args = [path.join(carts, c.cart), String(seed), String(steps)];
-  if (c.junk) args.push('junk');
-  const out = execFileSync(path.join(dist, 'side08-native'), args, { encoding: 'utf8' });
-  // The last line: a cart's printh() writes to stdout too.
-  return JSON.parse(out.trim().split('\n').pop());
-}
+// --- scenarios -------------------------------------------------------------------
+
+const seeds = [0x10000, 0x20000];
+const screenModes = [1, 2, 3, 5, 6, 7, 129, 130, 131, 133, 134, 135];
+const firstSave = saveText([3, 4]);
+
+const scenarios = [
+  {
+    name: 'no cart: step and reset do nothing',
+    script: 'init\nstep\nreset\npaused\nset_paused 1\nstart_screen',
+    checks: (l) => [
+      [value(l, 'step') === '0' && value(l, 'reset') === '0', 'step and reset return 0 before any load'],
+      [value(l, 'set_paused') === '0', 'set_paused refused without a cart'],
+    ],
+  },
+  ...['seedtest.p8', 'memgrowtest.p8', 'reloadeachframe.p8'].flatMap((cart) =>
+    seeds.map((seed) => ({
+      name: `${cart} seed ${seed.toString(16)}: the seed holds through a reset`,
+      script: `init\nload test/carts/${cart}\nseed ${seed}\nstep 60\nhash\nframe_count\nreset\nstep 60\nhash\nframe_count`,
+      checks: (l) => [
+        [value(l, 'hash', 0) === value(l, 'hash', 1), `same frame after reset + 60 steps (${value(l, 'hash', 0)})`],
+        [values(l, 'frame_count').join() === '60,60', 'frame counts 60, 60'],
+      ],
+      key: `${cart}`,
+    })),
+  ),
+  {
+    name: 'reloadeachframe.p8: bytes that are not a cart are refused, the cart keeps running',
+    script:
+      'init\nload test/carts/reloadeachframe.p8\nseed 65536\nstep 30\nload_text this\\sis\\snot\\sa\\scart\nstep 30\nhash\nreset\nstep 60\nhash',
+    checks: (l, all) => [
+      [value(l, 'load', 1) === '0', 'the junk load returns 0'],
+      [value(l, 'hash', 0) === value(all['reloadeachframe.p8 seed 10000: the seed holds through a reset'], 'hash', 0),
+        'the frame is the one without the junk load'],
+      [value(l, 'hash', 0) === value(l, 'hash', 1), 'reset still restarts it'],
+    ],
+  },
+  {
+    name: 'seedtest.p8: two seeds draw two frames',
+    script: 'init\nload test/carts/seedtest.p8\nseed 65536\nstep 60\nhash\nseed 131072\nreset\nstep 60\nhash',
+    checks: (l) => [[value(l, 'hash', 0) !== value(l, 'hash', 1), `${value(l, 'hash', 0)} vs ${value(l, 'hash', 1)}`]],
+  },
+  {
+    name: 'inputtest.p8 (30 fps): time() and every press',
+    script: `init
+load test/carts/inputtest.p8
+seed 65536
+step 60
+gpio 6
+gpio 4
+gpio 2
+# a press on the empty step 61, released before the working step 62
+buttons 0x10
+step 1
+buttons 0
+step 1
+gpio 0
+# a press and release between two steps
+buttons 0x10
+buttons 0
+step 2
+gpio 0
+# held over 6 steps (12 reads, under the repeat delay): one press
+buttons 0x10
+step 6
+buttons 0
+step 2
+gpio 0
+# X pressed on an empty step, held through the working one
+buttons 0x20
+step 1
+step 1
+buttons 0
+step 2
+gpio 1
+# devkit mouse and keyboard: a click shorter than a step, a key
+mouse 40 50 1
+mouse 40 50 0
+key a
+step 2
+gpio 10
+gpio 11
+gpio 12
+gpio 13
+hash`,
+    checks: (l) => [
+      [value(l, 'gpio', 0) === '6 1', 'time() == 1 in step 60'],
+      [value(l, 'gpio', 1) === '4 60', 'time()*60 == 60 at the last update (step 60)'],
+      [value(l, 'gpio', 2) === '2 30', '30 updates in 60 steps'],
+      [value(l, 'gpio', 3) === '0 1', 'a press on an empty step is counted'],
+      [value(l, 'gpio', 4) === '0 2', 'a press and release between two steps is counted'],
+      [value(l, 'gpio', 5) === '0 3', 'a press held over 6 steps is counted once'],
+      [value(l, 'gpio', 6) === '1 1', 'X pressed on an empty step and held is counted once'],
+      [values(l, 'gpio').slice(7).join() === '10 40,11 50,12 1,13 97', 'mouse 40,50, a short click, key "a"'],
+    ],
+  },
+  {
+    name: 'inputtest.p8: the menu bit and the shell\'s pause',
+    script: `init
+load test/carts/inputtest.p8
+step 10
+buttons 0x40
+step 2
+paused
+buttons 0
+step 4
+paused
+buttons 0x40
+step 1
+buttons 0
+step 3
+paused
+set_paused 1
+set_paused 1
+paused
+set_paused 0
+toggle_paused
+toggle_paused
+step 4
+gpio_set 8 1
+step 2
+set_paused 1
+paused
+set_paused 1
+set_paused 0`,
+    checks: (l) => [
+      [values(l, 'paused').slice(0, 3).join() === '1,1,0', 'the menu bit opens the pause menu once (it stays open), a second press closes it'],
+      [values(l, 'set_paused').slice(0, 3).join() === '1,1,0' && value(l, 'paused', 3) === '1', 'set_paused opens, opens again without toggling, closes'],
+      [values(l, 'toggle_paused').join() === '1,0', 'toggle_paused opens and closes'],
+      [value(l, 'set_paused', 3) === '0' && value(l, 'paused', 4) === '0', 'opening refused once under suppressPause (0x5f30)'],
+      [value(l, 'set_paused', 4) === '1', 'the next opening goes through (the refusal cleared it)'],
+    ],
+  },
+  {
+    name: 'screenmodetest.p8: the frame as shown, for every screen mode',
+    script: ['init', 'load test/carts/screenmodetest.p8', 'step 2', 'frame',
+      ...screenModes.flatMap((m) => [`gpio_set 0 ${m}`, 'step 1', 'frame', 'hash'])].join('\n'),
+    checks: (l) => {
+      const frames = values(l, 'frame');
+      return screenModes.map((m, i) => [frames[i + 1] === transform(frames[0], m), `mode ${m}`]).concat([
+        [frames.slice(1).every((f) => f !== frames[0]), 'every mode changes the frame (the picture is asymmetric)'],
+        [frames[1 + screenModes.indexOf(131)] === frames[1 + screenModes.indexOf(134)], '131 (flip both) and 134 (rotate 180) agree'],
+      ]);
+    },
+  },
+  {
+    name: 'musictest.p8: sound fills any count, moves only when pulled',
+    script: `init
+load test/carts/musictest.p8
+step 120
+gpio 1
+gpio 3
+audio 1
+reset
+step_audio 120
+gpio 1
+gpio 3
+audio 1
+audio 367
+audio 368
+audio 735
+audio 8192
+audio 9000
+audio 0
+audio -5
+set_paused 1
+audio 735`,
+    checks: (l) => {
+      const a = values(l, 'audio').map((s) => s.split(' ').map(Number));
+      return [
+        [values(l, 'gpio').slice(0, 2).join() === '1 0,3 0', 'no samples pulled: the music does not move (stat(50), stat(56) at 0)'],
+        [Number(value(l, 'gpio', 2).split(' ')[1]) > 0 && Number(value(l, 'gpio', 3).split(' ')[1]) > 0,
+          `canonical pull: it moves (stat(50) ${value(l, 'gpio', 2)}, stat(56) ${value(l, 'gpio', 3)})`],
+        [[1, 367, 368, 735, 8192].every((n, i) => a[i + 1][0] === n && a[i + 1][1] > 0),
+          'fills 1, 367, 368, 735, 8192 samples, each not silent'],
+        [a[6][0] === 8192 && a[7][0] === 0 && a[8][0] === 0, '9000 is cut to 8192; 0 and -5 give none'],
+        [a[9][0] === 735 && a[9][1] === 0, 'silence while paused'],
+      ];
+    },
+  },
+  {
+    name: 'savetest.p8: saves in before the first step, out through the outbox',
+    script: `init
+saves_wait
+load test/carts/savetest.p8
+step
+save_put side08_savetest ${esc(firstSave)}
+saves_ready
+step 1
+gpio 0
+gpio 1
+outbox
+gpio_set 8 1
+step 3
+outbox
+save_clear
+step 1
+outbox
+save_clear
+gpio_set 8 2
+step 1
+outbox
+save_clear
+step 5
+outbox
+gpio_set 8 3
+step 1
+outbox
+save_clear
+reset
+outbox
+step 1
+gpio 0
+save_flush`,
+    checks: (l) => {
+      const saves = values(l, 'save');
+      const counts = values(l, 'outbox');
+      const unesc = (s) => s.replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 's' ? ' ' : c));
+      return [
+        [value(l, 'step', 0) === '-1', 'saves_wait: the step waits (-1)'],
+        [values(l, 'gpio').slice(0, 2).join() === '0 3,1 4', 'the save put before the first step is what dget reads'],
+        [counts[0] === '0', 'nothing written while nothing changes'],
+        [counts[1] === '1' && unesc(saves[0].split(' ')[1]) === saveText([3, 4, 3]),
+          'a change every frame: one entry, the latest; the text is the one put, changed where the cart changed it'],
+        [counts[2] === '1' && unesc(saves[1].split(' ')[1]) === saveText([3, 4, 4]), 'the next frame\'s change'],
+        [counts[3] === '1' && unesc(saves[2].split(' ')[1]) === saveText([3, 4, 4, 7]), 'dset(3, 7): written once'],
+        [counts[4] === '0', 'dset(3, 7) every frame after: nothing more'],
+        [counts[5] === '1' && saves[3].startsWith('side08_savetest2 ') && unesc(saves[3].split(' ')[1]) === saveText([9]),
+          'a second key: its save'],
+        [counts[6] === '0', 'reset: the core\'s write on close skipped, nothing changed'],
+        [value(l, 'gpio', 2) === '0 3', 'after the reset the cart reads its save back'],
+      ];
+    },
+  },
+  {
+    name: 'errortest.p8, syntaxerrortest.p8: the start screen, its reason',
+    script: `init
+load test/carts/errortest.p8
+seed 65536
+step 2
+start_screen
+gpio_set 0 1
+step 1
+start_screen
+error
+step 5
+start_screen
+hash
+reset
+start_screen
+step 2
+gpio_set 0 2
+step 1
+start_screen
+error
+load test/carts/syntaxerrortest.p8
+step 1
+start_screen
+error
+load test/carts/errortest.p8
+start_screen`,
+    checks: (l) => [
+      [values(l, 'start_screen').join() === '0,1,1,0,2,1,0', 'running 0; runtime error 1 (stays); reset 0; shutdown 2; syntax error 1; load 0'],
+      [value(l, 'step', 1) === '2', 'the step that failed returns 2'],
+      [values(l, 'error').join() === 'runtime\\serror,,runtime\\serror', 'error text: "runtime error", "" for a shutdown'],
+    ],
+  },
+];
+
+// --- run -------------------------------------------------------------------------
 
 let failed = 0;
+let passed = 0;
 function check(ok, what) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`);
-  if (!ok) failed++;
+  if (ok) passed++;
+  else failed++;
 }
 
-const same = readFileSync(path.join(dist, 'side08.wasm')).equals(readFileSync(path.join(dist, 'side08.node.wasm')));
-check(same, 'side08.wasm (page) and side08.node.wasm are the same bytes');
+check(
+  readFileSync(path.join(dist, 'side08.wasm')).equals(readFileSync(path.join(dist, 'side08.node.wasm'))),
+  'side08.wasm (page) and side08.node.wasm are the same bytes',
+);
 
-const plainHash = {}; // 'cart build' -> seed -> hash, without the junk load
-
-for (const c of cases) {
-  const name = `${c.cart}${c.junk ? ' junk' : ''}`;
-  const cartBytes = new Uint8Array(readFileSync(path.join(carts, c.cart)));
-  console.log(`\n== ${name} (${cartBytes.length} bytes), ${steps} steps`);
-
-  const native = {};
-  for (const seed of seeds) {
-    native[seed] = runNative(c, seed);
-    console.log('native', JSON.stringify(native[seed]));
-  }
-
+const nativeOut = {};
+for (const s of scenarios) {
+  console.log(`\n== ${s.name}`);
+  const nat = runNative(s.script);
+  nativeOut[s.name] = nat;
   for (const build of builds) {
-    const results = {};
-    for (const seed of seeds) {
-      results[seed] = await runWasm(build, c, cartBytes, seed);
-      const { heapBefore, heapAfter, ...shown } = results[seed];
-      console.log(build.label, JSON.stringify(shown), `heap ${heapBefore} -> ${heapAfter}`);
-    }
-    const b = build.label.trim();
-    for (const seed of seeds) {
-      const w = results[seed];
-      const n = native[seed];
-      const s = `${b} ${name} seed ${hex(seed)}`;
-      check(w.stepBeforeLoad === 0 && w.resetBeforeLoad === 0 && n.stepBeforeLoad === 0 && n.resetBeforeLoad === 0,
-        `${s}: before any load, step and reset return 0`);
-      check(w.hash === n.hash, `${s}: hash after ${steps} steps equals native's (${w.hash})`);
-      check(w.reset === 1 && w.resetHash === n.resetHash, `${s}: hash after reset + ${steps} steps equals native's (${w.resetHash})`);
-      check(w.resetHash === w.hash, `${s}: the seed holds through the reset (same frame after reset + ${steps} steps)`);
-      check(w.frames === steps && w.resetFrames === steps, `${s}: frame counts ${w.frames}, ${w.resetFrames} after reset`);
-      if (c.grows) check(w.heapAfter > w.heapBefore, `${s}: wasm memory grew (${w.heapBefore} -> ${w.heapAfter} bytes)`);
-      if (c.junk) {
-        check(w.junkLoad === 0 && n.junkLoad === 0, `${s}: loading bytes that are not a cart returns 0`);
-        check(w.hash === plainHash[`${c.cart} ${b}`]?.[seed], `${s}: the old cart kept running (same frame as without the junk load)`);
-      } else {
-        (plainHash[`${c.cart} ${b}`] ??= {})[seed] = w.hash;
-      }
-    }
-    if (!c.junk) {
-      check(results[seeds[0]].hash !== results[seeds[1]].hash,
-        `${b} ${name}: two seeds draw two frames (${results[seeds[0]].hash} vs ${results[seeds[1]].hash})`);
-    }
+    const m = await instantiate(build);
+    const heapBefore = m.HEAPU8.length;
+    const lines = run(m, s.script, root);
+    const diff = lines.findIndex((x, i) => x !== nat[i]);
+    const same = lines.length === nat.length && diff === -1;
+    check(same, `${build.name}: same ${lines.length} lines as native` +
+      (same ? '' : ` (first difference at line ${diff}: "${(lines[diff] ?? '').slice(0, 80)}" vs "${(nat[diff] ?? '').slice(0, 80)}")`));
+    if (s.key === 'memgrowtest.p8') check(m.HEAPU8.length > heapBefore, `${build.name}: wasm memory grew (${heapBefore} -> ${m.HEAPU8.length})`);
   }
+  for (const [ok, what] of s.checks(nat, nativeOut)) check(ok, what);
+  const short = nat.filter((x) => !x.startsWith('frame ') && !x.startsWith('save ')).join(' | ');
+  console.log(`      ${short.length > 400 ? short.slice(0, 400) + '...' : short}`);
 }
 
-console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
+console.log(`\n${passed} passed, ${failed} failed`);
+console.log(failed ? 'some checks failed' : 'all checks passed');
 process.exit(failed ? 1 : 0);
