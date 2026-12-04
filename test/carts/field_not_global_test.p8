@@ -16,8 +16,17 @@ local up=fw
 function getup()
  return up.id
 end
+-- a local holding the same
+-- table as the function's
+-- first upvalue
+local al=fw
+function getalias()
+ local a=al
+ return a.id
+end
 r_param=get(fw,"id")
 r_upval=getup()
+r_alias=getalias()
 
 -- with _ENV pointed at a
 -- table, the api still works
@@ -45,6 +54,22 @@ envloop()
 r_envloop=e.y
 r_envup=envup()()
 r_envparam=envparam(e)
+
+-- an __index that grows the
+-- stack before the api is
+-- reached through _ENV
+function deep(n)
+ if (n>0) return deep(n-1)+1
+ return 0
+end
+grow=setmetatable({},{
+ __index=function() deep(2000) end
+})
+function envgrow()
+ local _ENV=grow
+ return flr(3.5)
+end
+r_envgrow=envgrow()
 
 function _draw()
  cls()

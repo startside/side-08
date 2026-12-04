@@ -1065,12 +1065,17 @@ TEST_CASE("Loading and running carts") {
         CHECK(vm->GetBiosError() == "");
         CHECK(vm->ExecuteLua("function fieldparam() return r_param == nil end", "fieldparam"));
         CHECK(vm->ExecuteLua("function fieldupval() return r_upval == nil end", "fieldupval"));
+        // a local holding the same table as the function's first upvalue is no _ENV either
+        CHECK(vm->ExecuteLua("function fieldalias() return r_alias == nil end", "fieldalias"));
         // a table set as _ENV still reaches the API
         CHECK(vm->ExecuteLua("function envlocal() return r_envlocal == 3 end", "envlocal"));
         CHECK(vm->ExecuteLua("function envloop() return r_envloop == 3 end", "envloop"));
         CHECK(vm->ExecuteLua("function envup() return r_envup == 3 end", "envup"));
         // a parameter named _ENV: flr from the API, x from the table (3 + 3.5)
         CHECK(vm->ExecuteLua("function envparam() return r_envparam == 6.5 end", "envparam"));
+        // an __index that grows the stack: the API is still found, its result written
+        // to the moved stack, not the freed one (else flr is called as nil)
+        CHECK(vm->ExecuteLua("function envgrow() return r_envgrow == 3 end", "envgrow"));
 
         vm->CloseCart();
     }
