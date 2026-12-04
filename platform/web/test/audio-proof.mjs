@@ -1239,6 +1239,107 @@ scenario('held set after audio.js ran (audio.js first): its frame watch stops, n
   check(page.audio.contexts.length === 1 && page.audio.ctx.state === 'running' && page.stats.mode === 'output', `begin(): the context made (${page.audio.contexts.length}), mode ${page.stats.mode}`);
 });
 
+scenario('held: suspend(), audio.js loaded, resume() (no hook: none was paired), then begin(): not left suspended', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 }, held: true, audioLate: true });
+  page.rt.suspend();
+  page.loadAudio(); // pico8_state.side08_suspended is 1 now
+  page.rt.resume(); // held: no suspend hook was called, so no resume hook
+  await page.gesture();
+  await page.rt.begin(MUSICTEST);
+  for (let i = 0; i < 5; i++) await tick();
+  page.run(2);
+  const s = page.stats;
+  check(page.audio.contexts.length === 1 && page.audio.ctx.state === 'running' && s.mode === 'output' && s.pulled > RATE, `begun: the context made (${page.audio.contexts.length}), mode ${s.mode}, ${s.pulled} pulled`);
+});
+
+scenario('suspend() and resume() within one frame, no cancelAnimationFrame: one frame watch, not two', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(1);
+  let r = page.rafs;
+  page.run(1);
+  const before = page.rafs - r;
+  page.rt.suspend();
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  page.run(0.1);
+  r = page.rafs;
+  page.run(1);
+  const after = page.rafs - r;
+  check(after === before, `frames asked for in 1 s: ${before} before, ${after} after (runtime.js's loop and audio.js's watch)`);
+});
+
+scenario('held, suspended before begin(), the module fails: not begun; resume() makes no context, asks for no frame', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 }, held: true, globals: { createSide08: () => Promise.reject(new Error('no wasm (test)')) } });
+  page.rt.suspend();
+  await page.gesture();
+  let err = null;
+  await page.rt.begin(MUSICTEST).catch((e) => (err = e));
+  for (let i = 0; i < 5; i++) await tick();
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  page.run(1);
+  await page.gesture();
+  page.run(1);
+  check(err && page.audio.contexts.length === 0 && page.rafs === 0, `begin() rejected (${err && err.message}); ${page.audio.contexts.length} contexts, ${page.rafs} frames asked for`);
+});
+
+scenario('a gesture made while suspended, then resume() refused: the gesture is acted on, the sound comes back, nothing said', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(2);
+  const ctx = page.audio.ctx;
+  page.rt.suspend();
+  await tick();
+  await page.gesture(); // remembered
+  page.audio.refuseResume = true; // the resume hook's resume() is refused
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  page.run(1);
+  const msgs = page.context.pico8_state.system_messages;
+  check(ctx.state === 'running' && page.stats.mode === 'output' && !msgs.some((x) => /could not resume/.test(x)), `the context ${ctx.state}, mode ${page.stats.mode}; said: ${msgs.filter((x) => /could not resume/.test(x)).length}`);
+});
+
+scenario('could not resume: not said for a context that never ran', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  page.audio.refuseResume = true; // the first gesture's resume() is refused
+  await page.gesture();
+  page.run(1);
+  const ctx = page.audio.ctx;
+  check(ctx.state === 'suspended', `the context never ran: ${ctx.state}`);
+  page.rt.suspend();
+  await tick();
+  page.audio.refuseResume = true;
+  page.rt.resume();
+  for (let i = 0; i < 5; i++) await tick();
+  const msgs = page.context.pico8_state.system_messages;
+  check(!msgs.some((x) => /could not resume/.test(x)), `said: ${msgs.filter((x) => /could not resume/.test(x)).length}`);
+  await page.gesture();
+  page.run(1);
+  check(ctx.state === 'running' && page.stats.mode === 'output', `the next gesture: the context ${ctx.state}`);
+});
+
+scenario('could not resume: the one-second check is the latest resume()\'s', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 }, timers: true });
+  await page.gesture();
+  page.run(2);
+  page.rt.suspend();
+  await tick();
+  page.audio.holdResume = true;
+  page.rt.resume(); // never settles
+  page.run(0.6);
+  page.rt.suspend();
+  await tick();
+  page.audio.holdResume = true;
+  page.rt.resume(); // never settles either
+  page.run(0.6); // 1.2 s after the first, 0.6 s after the latest
+  const msgs = page.context.pico8_state.system_messages;
+  const said = () => msgs.filter((x) => /could not resume/.test(x)).length;
+  check(said() === 0, `0.6 s after the latest resume(): said ${said()}`);
+  page.run(0.6);
+  check(said() === 1, `1.2 s after it: said ${said()}`);
+});
+
 // --- run ---------------------------------------------------------------------------
 
 const only = process.argv[2];
