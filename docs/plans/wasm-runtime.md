@@ -1,0 +1,194 @@
+# side-08: a PICO-8 runtime in WebAssembly (basic plan)
+
+December 4, 2026. A basic plan: the phases, what each must prove, and the choices still open. Each phase gets its
+own detailed plan when it starts. Who builds what, and in what order:
+[`wasm-runtime-agents.md`](wasm-runtime-agents.md).
+
+**Goal.** A page plays a PICO-8 cart with a runtime we can ship: open source end to end, one `.wasm` and one `.js`,
+no Lexaloffle code. The first cart is Woodworm (`woodworm.p8.png`, 29 KB).
+
+**Approach.** side-08 is a fork of [fake-08](https://github.com/jtothebell/fake-08) (MIT). The core (`source/`,
+`libs/`) stays as upstream's; we add one platform, `platform/web/`, built with Emscripten. On the page, the runtime
+speaks the same API as the official PICO-8 web player (below), so a page written for an official export, starting
+with Lexaloffle's CC0 shell, runs on side-08 by loading `side08.js` in place of the export's script and giving it the
+cart. An export's script probably carries the cart itself (`_cartname` and `_cartdat`, at its top): then they move to
+a small script of their own, or the cart comes as a `.p8.png`. To confirm in an export: none is on this Mac. Its saves
+included: without the page's own save functions (phase 4), side-08 keeps them in IndexedDB as the official player
+does. Two limits stay until the core changes: one player, not eight, and the API's "later" rows below.
+
+## Where we start (checked)
+
+- The fork: `~/Dev/side-08`, cloned from `jtothebell/fake-08` at `814991a`, with its submodule `libs/z8lua`
+  (`jtothebell/z8lua`). The remote is `upstream`, fetch only (its push address is `no_push`). `master` is upstream's
+  branch and stays untouched; our work is on `main`, so `git diff master..main` is everything we changed.
+- The core builds and its tests pass on this Mac: `make tests`, 34 test cases, 926 assertions.
+- Emscripten 7.0.1 is installed in `~/emsdk`. Nothing has been compiled to WebAssembly yet.
+- The core is already driven from outside by the libretro port (`platform/libretro/libretro.cpp`): set the input,
+  `Vm::Step()`, read the frame (`GetPicoInteralFb()`, `GetScreenPaletteMap()`), `Audio::FillAudioBuffer()` at
+  22050 Hz. The web platform follows that model: the page owns the loop, the core has none.
+- The test host (`test/stubhost.cpp`) is the smallest `Host` there is, and the starting point for ours.
+
+## What the core expects of its host (read in the source)
+
+Read at `814991a`, nothing run. The phases below are built on these.
+
+- **Sixty steps a second, for every cart.** `Vm::Step()` is one sixtieth of a second. A cart with `_update` (30 fps)
+  gets an empty step between two working ones from the core's own Lua loop (`__z8_run_cart`,
+  `source/p8GlobalLuaFunctions.h`); `time()` is the step count over 60; `GetTargetFps()` answers 60 for every cart
+  (`setTargetFps` is empty). The core can't tell a host a cart's rate, and the host doesn't need it: the libretro port
+  steps at 60 too.
+- **Input is read when the cart works, not once a step.** `Host::scanInput()` is called from that Lua loop: never on
+  a 30 fps cart's empty step, twice on a working step of a cart with `_draw` (before the update, and again in
+  `flip()`). Every read that finds the menu bit in `KDown` toggles the pause menu. fake-08's SDL2 desktop host
+  empties `KDown` at each read and fills it from the events since the last one.
+- **The seed comes from the clock, three times**: when the `Vm` is made, in `loadCart`, and in `vm_run()`, which is
+  what starts a cart. A queued cart change runs the last two inside `Step()`. The cart's own code, `_init` included,
+  runs on the step after.
+- **A reset is a cart change by file name.** `extcmd("reset")` and the pause menu's "reset cart" (`__resetcart`)
+  queue `CurrentCartFilename()`, empty for a cart loaded from memory. The menu's "exit to menu" and "exit to
+  settings", `extcmd("shutdown")` and any cart error queue fake-08's own carts. A name that doesn't load ends on
+  fake-08's start screen, with "cart file not found" and its cart list.
+- **A save is text, read on the spot.** `cartdata(key)` calls `Host::getCartDataFileContents(key)` and uses the
+  answer at once. What the core hands `Host::saveCartData(key, text)` is 64 numbers as 8 hex digits each, 8 a line
+  (`Vm::getSerializedCartData()`, the layout of fake-08's `.p8d.txt` files), and it expects the same back. A cart may
+  use four keys.
+- **Sound is counted in samples.** `Audio::FillAudioBuffer()` moves the music and the effects forward by the samples
+  it is asked for, whatever the number of steps: the libretro port asks for 735 every other step.
+
+## The reference: the official player's page API
+
+Read from an official export (PICO-8 0.2.6b): the comments of its CC0 shell and the JavaScript the runtime runs
+against the page. Everything is a plain global. The BBS player (`bbs/widget.php`) is the same family, as the export's
+runtime tests for that address; its own page is still to read and compare.
+
+| Official name | Direction | What it is | In the fork |
+| --- | --- | --- | --- |
+| `_cartname`, `_cartdat` | page → runtime | The cart's name and its 32,768-byte ROM; in an export, probably set at the top of the runtime's own script, not by the page (to confirm) | `Vm::LoadCart(bytes, size)` takes `.p8` and `.p8.png` only; anything else is "unknown cart file format". The raw ROM loader is phase 2's (below) |
+| `Module.canvas` | page → runtime | The canvas to draw on | Our host draws the 128×128 frame there |
+| `pico8_buttons[0..7]` | page → runtime | One bitfield per player: `0x1` left, `0x2` right, `0x4` up, `0x8` down, `0x10` O, `0x20` X, `0x40` menu | Player 0 only: the core has one `KDown`/`KHeld` pair (`InputState_t`, `Input::SetState`), with the same bits as `P8_KEY_*`. The page's bits are "held"; the host turns a newly held one into `KDown` for the core's next read, once (phase 2). Players 1–7 need a core change |
+| `pico8_mouse` | page → runtime | `[x, y, buttons]` | `InputState_t.mouseX/Y/BtnState` |
+| `pico8_gamepads.count` | page → runtime | How many gamepads the shell found | Nothing to do: the shell fills `pico8_buttons` |
+| `pico8_gpio[128]` | both | The cart's 128 pins (`0x5f80`–`0x5fff`) | `PicoRam.gpioPins` |
+| `pico8_audio_context` | page → runtime | The page's `AudioContext`; the runtime makes its own without it | Our host plays into it |
+| `pico8_state` | runtime → page | `is_paused`, `sound_volume`, `frame_number`, `has_focus`, `show_dpad`, `request_pointer_lock`, `require_page_navigate_confirmation`, `shutdown_requested`, `system_messages[]` | `Vm::IsPaused()`, `GetFrameCount()`; the rest filled as it gains meaning |
+| `Module.pico8Reset()` | page → runtime | Restart the cart | `Vm::QueueCartChange(bytes, size)` from the copy of the cart's bytes the host keeps. Not `CurrentCartFilename()`: a cart loaded from memory has no file name, and `LoadCart("")` fails |
+| `Module.pico8SetPaused(p)`, `pico8TogglePaused()` | page → runtime | The pause menu | `Vm::togglePauseMenu()`, which toggles and can be refused (a cart's `suppressPause`): `pico8SetPaused(p)` toggles only when `IsPaused()` differs from `p`, then reads `IsPaused()` again for `pico8_state.is_paused` |
+| `Module.pico8ToggleSound()` | page → runtime | Mute | To add in our host |
+| `Module.pico8ToggleControlMenu()`, `pico8DragOver()`, `pico8DragStop()` | page → runtime | The controls screen, a cart dropped on the player | Later |
+| `codo_textarea` | both | Clipboard and typed text | Later |
+| The keyboard, the wheel | runtime | The runtime listens on the document itself | Our host does the same |
+| IndexedDB (`/user_data`) | runtime | Where `cartdata` saves go | `Host::getCartDataFileContents()`, `saveCartData()`, which exchange the core's text and want the answer on the spot; the core writes only when a cart closes or changes its key, so the host flushes itself: see phase 4 |
+
+The official player's sound is mono, mixed at 22050 Hz and resampled to the context's rate.
+
+## What we add
+
+```
+platform/web/
+  Makefile        emcc → dist/side08.js + dist/side08.wasm
+  api.cpp         the C functions the page calls (load, step, frame, buttons, audio, pins, commands)
+  webhost.cpp     our Host: no window, no files of its own, saves handed to the page
+  runtime.js      the official page API on top of api.cpp: the loop, the canvas, the keys, the sound
+  shell.html      Lexaloffle's CC0 shell, as exported, loading side08.js
+tools/
+  compare.mjs     plays one cart in the official export and in side-08 with the same inputs, compares frames
+```
+
+## Phases
+
+Each one ends on something that can be shown.
+
+1. **The core in WebAssembly.** `platform/web/Makefile`, `api.cpp` and `webhost.cpp` (from `test/stubhost.cpp`).
+   `api.cpp` also builds natively, and has a function that sets the random seed (`Vm::api_srand`): the core seeds
+   from the clock, so without it no two runs of a cart using `rnd()` draw alike. The core seeds again as it starts a
+   cart (`vm_run()`), so `api.cpp` sets ours after the cart is started, and again after any step that loaded one (a
+   reset: the frame count is back at 0 when `Step()` returns); either way before the cart's code runs. **Proof:** a
+   Node script loads `side08.wasm`, loads a test cart from `test/carts/` that calls `rnd()` in `_init`, sets the seed,
+   steps 60 times, and the frame's hash equals the native build's for the same cart, seed and steps; the same again
+   after a reset. This is the phase that can fail: it shows whether the core and z8lua compile for the browser at all.
+2. **A cart on a page.** `runtime.js`: the loop, the frame on `Module.canvas`, `pico8_buttons[0]` (player 0), the
+   keyboard with the official keys, `_cartdat` or a `.p8.png` as the cart, its bytes kept for reset.
+   - **The loop** is sixty steps a second by the clock, for every cart: a display at another rate still gets sixty,
+     and a 30 fps cart draws on every other step.
+   - **A press** is kept by the host until the core reads it, and given once: the first `scanInput()` after it
+     carries it in `KDown`, the next ones don't. So a press that lands on a 30 fps cart's empty step isn't lost, and
+     the menu key can't open and close the pause menu within one step.
+   - **The raw ROM loader** goes in the core (`source/cart.cpp`), where the `.p8.png` loader already decodes the same
+     ROM once it has it from the image (`pxa_decompress` included): a `Cart(bytes, size)` that takes 32,768 bytes,
+     with a test in `test/`.
+   - **Reset from the kept bytes**, in the core too: `extcmd("reset")` (`vm.cpp`) and the pause menu's "reset cart"
+     (`__resetcart`, `picoluaapi.cpp`) reload by file name, and a cart loaded from memory has none. One function for
+     both, which queues the bytes the cart came from when there is no name.
+   - **The pause menu's "exit to menu" and "exit to settings"** lead to fake-08's own screens, which a page has no
+     use for: hidden when the host has no cart list, a third core change, the smallest.
+
+   Core changes are candidates for upstream. **Proof:** Woodworm starts and plays in `shell.html` from `_cartdat` and
+   from its `.p8.png`, the shell's own buttons included (pause on a paused cart, reset twice) and the pause menu's
+   (the menu key opens it once; "reset cart" restarts Woodworm); a 30 fps test cart whose `time()` keeps with the
+   clock and that counts every press.
+3. **Sound.** The sound follows the audio's clock, not the steps. The worklet reports what it has played, the main
+   thread knows what it has sent: after each step it asks `Audio::FillAudioBuffer()` for what the queue is missing to
+   hold about 100 ms, and posts the samples to the `AudioWorklet` over its `MessagePort`. The worklet resamples
+   22050 Hz to the context's rate and plays silence when the queue runs dry. A fixed number of samples a step would
+   run the queue dry after about 73 seconds and keep it there: 22050 over 60 is 367.5, and the page's loop and the
+   audio run on two clocks. The worklet never calls the wasm module: it runs on the audio thread, and sharing the
+   module there needs threads and `SharedArrayBuffer`, so cross-origin isolation, which a framed widget won't have.
+   Started on the first gesture as the shell already arranges; `pico8ToggleSound()`, `pico8_state.sound_volume`.
+   **Proof:** Woodworm's music plays in time, with no gaps over five minutes, the worklet counting the times its
+   queue ran dry: none.
+4. **Saves and pins.** A save is the core's own text for one cartdata key, stored as it is: one format, nothing to
+   convert. The page can supply two functions: one gives every save it keeps, asked once and awaited before the
+   first step (it may answer later, as a framed widget asking its page does); one writes a save. Without them, in
+   IndexedDB, as the official player does (our own store: the official one's format is unread), read whole before
+   the first step too. Before the first step, because the core reads a save on the spot, inside the cart's
+   `cartdata()` call, and neither IndexedDB nor a page across a frame answers on the spot: a save not yet in memory
+   would read as empty, and the next write would replace it. The core calls `Host::saveCartData()` only when a cart
+   closes, changes its cartdata key or loads another, and `dset()` only writes memory, so a reload would lose
+   everything: after each step the host compares `0x5e00`–`0x5eff` with what it last saw and, when they differ,
+   writes `Vm::getSerializedCartData()`, once a second at most, and at once when the cart pauses or the page is
+   hidden (`visibilitychange`). `pagehide` is a last try, which a store that answers later may not finish.
+   `pico8_gpio` both ways. **Proof:** Woodworm's progress survives a reload on a page that supplies the two
+   functions, one that answers late included, with nothing written to IndexedDB, and on a page that doesn't; a test
+   cart that saves on every frame writes once a second, and reads back the numbers it saved.
+5. **How close to the original.** `tools/compare.mjs` drives the official export and side-08 with one input script
+   and lists the frames that differ. Both players seed from the clock, so the tool plays a copy of each cart whose
+   code starts with `srand(0)`, made for the comparison and never shipped; a cart that calls `srand` itself later
+   keeps its own. side-08 is stepped by the tool. The official player runs its own loop in real time and has no
+   step, so the tool holds its clock (`requestAnimationFrame` and the time the page reads), sets `pico8_buttons`
+   before each frame it grants and reads the canvas after: an input a frame late and every frame after it differs,
+   for a cart the core plays right. Frames are paired as drawn: a 30 fps cart draws on every other step of side-08.
+   Whether the official player can be held this way is the first thing this phase checks. Differences are fixed in
+   the core, each with a test in `test/`. **Proof:** the official export compared with itself over two runs gives no
+   difference; then a report per cart, for Woodworm, the fork's test carts and a short list of carts chosen for
+   their licence.
+6. **A Startside widget.** A widget file that loads `side08.js` and a cart, framed, its saves through the page. Planned
+   in Startside's repository, once phase 4 holds.
+
+## What could stop it
+
+- **z8lua's error handling.** Lua is compiled as C++ and unwinds with exceptions; Emscripten needs them enabled
+  (`-fwasm-exceptions`). Expected to work, not tried.
+- **Files the core expects.** The cart list, the settings and the saves go through `Host`, and our host answers from
+  memory; the log is replaced as the tests do (`test/nooplogger.cpp`). Anything the core opens by itself would surface
+  in phase 1.
+- **Sound.** fake-08 says its own sound is imperfect, the noise instrument most. Phase 5 has no measure for sound
+  yet: by ear until one exists.
+- **Sound in a background tab.** The page owns the loop, and a hidden tab throttles it, so the queue runs dry and the
+  music stops. Whether the official player's stops too: to compare in phase 3.
+- **Speed.** Not measured. The official player is the yardstick: the same cart at the same rate on the same machine.
+
+## Open choices
+
+- **Carts and their licences.** Which carts we ship, and Woodworm's exact Creative Commons licence (it decides
+  the credit line and whether we may modify the cart).
+- **The page API's extensions.** The save functions of phase 4 are ours, not Lexaloffle's: their names, and whether
+  anything else is added, or the API stays exactly the official one.
+- **What a cart's error shows.** fake-08 leaves the cart for its own start screen, which shows the error with its
+  cart list; the shell's reset then restarts the cart. PICO-8 prints the error over the cart and stops there. Phase 2
+  keeps fake-08's and looks at that screen with an empty list; `extcmd("shutdown")` ends on it too.
+- **More players.** Players 1–7 need the core's input to hold eight pairs; to do when a cart we ship needs them.
+- **Upstream.** Fixes to the core can be proposed to fake-08, each with the user's yes; the web platform stays here
+  (fake-08's README rules out web builds).
+- **The name and the notices.** "side-08", MIT kept, fake-08 and the projects it builds on credited, and the line
+  fake-08 carries: not related to PICO-8 or Lexaloffle.
+- **Where it lives.** Local for now; a repository on GitHub when there is something to show.
