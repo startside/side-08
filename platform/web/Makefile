@@ -37,14 +37,17 @@ INCLUDES := -I$(ROOT)/source -I$(ROOT)/libs/z8lua -I$(ROOT)/libs/lodepng \
 # Every file is compiled as C++, .c included: z8lua unwinds with C++ exceptions.
 # -ffp-contract=off: no fused multiply-add natively, as wasm has none, so the
 # two builds round alike.
-# -include cstdlib: source/printHelper.cpp and stringToDataHelpers.cpp call strtol
-# without including <cstdlib>; macOS's libc++ brings it in through other headers,
-# Emscripten's doesn't. Forced in here, as source/ is not ours to change.
-COMMON := -include cstdlib -O2 -std=c++17 -fno-rtti -Wno-deprecated -ffp-contract=off -MMD -MP $(INCLUDES)
+COMMON := -O2 -std=c++17 -fno-rtti -Wno-deprecated -ffp-contract=off -MMD -MP $(INCLUDES)
 
 # -fsigned-char: char is signed in wasm, unsigned on arm64; natively as in wasm.
 NATIVE_FLAGS := $(COMMON) -fexceptions -fsigned-char
 WASM_FLAGS   := $(COMMON) -fwasm-exceptions
+
+# libs/z8lua/lpico8lib.c calls strtol without including <cstdlib>; macOS's libc++
+# brings it in through other headers, Emscripten's doesn't. Forced in for that
+# file only, until z8lua includes it (libs/ is not ours to change).
+$(BUILD)/native/libs/z8lua/lpico8lib.c.o: NATIVE_FLAGS += -include cstdlib
+$(BUILD)/wasm/libs/z8lua/lpico8lib.c.o: WASM_FLAGS += -include cstdlib
 
 # The C API is exported by EMSCRIPTEN_KEEPALIVE (api.h), nothing listed here.
 WASM_LDFLAGS := -fwasm-exceptions -O2 \
