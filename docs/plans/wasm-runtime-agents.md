@@ -36,10 +36,10 @@ Three rules decide the order:
 | **B core** | 2's core changes | the plan is on `main` | `source/`, `test/` | `make tests` passes with a new test for each: a 32,768-byte ROM loads (`Cart(bytes, size)`); `extcmd("reset")` and "reset cart" restart a cart loaded from memory; the two exit items are hidden for a host with no cart list |
 | **C export** | the reference, and 5's first check | an official export is on this Mac | the reference section of `wasm-runtime.md` | Written there: where an export sets `_cartname` and `_cartdat`; whether the official player's clock can be held frame by frame; what its IndexedDB store holds |
 | **D page** | 2 | A2 and B | `platform/web/runtime.js`, `shell.html` | In Node, with a clock it is handed: sixty steps a second whether the display draws 50, 60 or 120 frames. In a browser: Woodworm starts from `_cartdat` and from its `.p8.png`, the shell's buttons and the pause menu's |
-| **E stepper** | 5, side-08's half | A2 | `tools/` | Node plays an input script on `side08.wasm` and lists each drawn frame's hash; two runs give the same list |
+| **E stepper** | 5, side-08's half | A2 | `tools/` | Node plays an input script on `side08.wasm` and lists each drawn frame's hash, and writes any frame as a picture; two runs give the same list |
 | **F sound** | 3 | D | `platform/web/audio.js`, `worklet.js` | In Node, with a clock it is handed: the queue holds its 100 ms over ten minutes at 59.94 and at 60 steps a second. In a browser: five minutes of Woodworm, the queue never dry |
 | **G saves** | 4 | D | `platform/web/saves.js` | In Node: a page function that answers late is awaited before the first step; a cart saving on every frame writes once a second. In a browser: Woodworm's progress survives a reload, with the page's functions and with IndexedDB |
-| **H compare** | 5, the official half | C, D, E | `tools/` | The official export compared with itself over two runs gives no difference; then a report per cart |
+| **H compare** | 5, the official half | C, D, E | `tools/` | The official export compared with itself over two runs gives no difference; then a report per cart, with pictures: both players side by side at set moments, each differing frame with its difference marked; side-08's hashes kept in `tools/expected/` for later changes |
 
 `runtime.js` is D's. It calls sound and saves through two lines D leaves in the loop (after each step, when the page
 is hidden), so F and G add their own files and don't edit D's.

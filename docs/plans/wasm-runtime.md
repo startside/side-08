@@ -162,7 +162,18 @@ Each one ends on something that can be shown.
    before each frame it grants and reads the canvas after: an input a frame late and every frame after it differs,
    for a cart the core plays right. Frames are paired as drawn: a 30 fps cart draws on every other step of side-08.
    Whether the official player can be held this way is the first thing this phase checks. Differences are fixed in
-   the core, each with a test in `test/`. **Proof:** the official export compared with itself over two runs gives no
+   the core, each with a test in `test/`.
+   - **The report is made to be looked at.** One page per cart (`reports/<cart>/index.html`, not committed): both
+     players' pictures side by side at set moments (the title, one every few seconds of the script, the last frame),
+     there even when nothing differs; and for each frame that differs, the two pictures and a third marking the
+     pixels that differ, with the frame's number and the inputs so far. A picture is the 128 × 128 frame, enlarged
+     without smoothing.
+   - **What passed is kept.** side-08's frame hashes for each cart and script go in `tools/expected/`. A later change
+     to the core is checked against them in Node, without the official player; a hash that moves is looked at, with
+     its pictures, before the new one is accepted.
+   - **Sound is outside this comparison**: by ear, until a measure exists.
+
+   **Proof:** the official export compared with itself over two runs gives no
    difference; then a report per cart, for Woodworm, the fork's test carts and the catalogue's carts.
 6. **A Startside widget.** A second widget file beside Startside's PICO-8 widget, started as a copy of it
    (`public/xwa/pico8.swa.html` duplicated as `side08.swa.html`; the user, December 4, 2026: "I would duplicate
