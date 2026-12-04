@@ -83,7 +83,7 @@
     if (cartjs) scripts.push(cartjs);
     else document.getElementById('status').textContent = 'cartjs: a relative path on this server only';
   }
-  scripts.push(params.get('single') ? 'side08.single.js' : 'side08.js', 'runtime.js');
+  scripts.push(params.get('single') ? 'side08.single.js' : 'side08.js', 'runtime.js', 'worklet.js', 'audio.js');
   scripts.reduce(function (p, src) { return p.then(function () { return loadScript(src); }); }, Promise.resolve())
     .then(function () { return side08Runtime.ready; })
     .catch(function (e) { document.getElementById('status').textContent = String(e); });

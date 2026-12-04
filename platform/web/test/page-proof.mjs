@@ -475,7 +475,7 @@ scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (No
   check(srcdoc.length > 800000, `srcdoc written: ${Math.round(srcdoc.length / 1024)} KB; the host fetched ${served.join(', ')}`);
   check(!/<script/.test(srcdoc.replace(/<script>[\s\S]*?<\/script>/g, '')), 'every script inline: no <script src> in the srcdoc');
   const inner = [...srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
-  check(inner.length === 4, `${inner.length} inline scripts: setup, side08.single.js, runtime.js, the bridge`);
+  check(inner.length === 6, `${inner.length} inline scripts: setup, side08.single.js, runtime.js, worklet.js, audio.js, the bridge`);
   // The frame: the fake page, fetch forbidden (it throws), no createSide08 given.
   const page = makePage({ scripts: inner });
   await page.rt.ready;

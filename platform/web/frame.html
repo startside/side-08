@@ -110,10 +110,12 @@
   Promise.all([
     text('side08.single.js'),
     text('runtime.js'),
+    text('worklet.js'),
+    text('audio.js'),
     cartjs ? text(cartjs) : Promise.resolve(null),
     cart ? base64(cart) : Promise.resolve(null)
   ]).then(function (r) {
-    var single = r[0], runtime = r[1], cartScript = r[2], cartB64 = r[3];
+    var single = r[0], runtime = r[1], worklet = r[2], audio = r[3], cartScript = r[4], cartB64 = r[5];
     if (!cartScript && !cartB64) throw new Error('give ?cart=<file> or ?cartjs=<file>');
     var setup = 'var Module = { canvas: document.getElementById("canvas") };\n' +
       (cartB64 ? 'Module.side08Cart = Uint8Array.from(atob("' + cartB64 + '"), function (c) { return c.charCodeAt(0); });\n' : '');
@@ -122,7 +124,7 @@
       'body{display:flex;align-items:center;justify-content:center}' +
       'canvas{width:min(100vw,100vh);height:min(100vw,100vh);image-rendering:pixelated;display:block}' +
       '</style></head><body><canvas id="canvas" oncontextmenu="event.preventDefault()"></canvas>' +
-      inline(setup) + (cartScript ? inline(cartScript) : '') + inline(single) + inline(runtime) +
+      inline(setup) + (cartScript ? inline(cartScript) : '') + inline(single) + inline(runtime) + inline(worklet) + inline(audio) +
       inline('(' + bridge.toString() + ')();') + '</body></html>';
     statusEl.textContent = 'srcdoc: ' + Math.round(frame.srcdoc.length / 1024) + ' KB';
   }).catch(function (e) { statusEl.textContent = String(e); });
