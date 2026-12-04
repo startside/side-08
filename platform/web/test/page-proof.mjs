@@ -715,6 +715,17 @@ scenario('pause menu: SOUND and VOLUME and pico8ToggleSound are one state (pico8
   page.run(0.1);
   // VOLUME selected: its steps one pixel right, from x 67: 5 blocks, then dashes
   check(px(83, 58) === 7 && px(87, 58) !== 7 && px(87, 60) === 7, 'the menu shows the page\'s on, at 5 steps');
+  // volume 0 from the menu: on and silent; the page's toggle off, then on at 1 step (heard)
+  press(LEFT, LEFT, LEFT, LEFT, LEFT, LEFT);
+  check(st.side08_sound === 1 && st.side08_volume === 0 && st.sound_volume === 0 && m._side08_sound() === 1,
+    `VOLUME down to 0: SOUND:ON kept (side08_sound ${st.side08_sound}), sound_volume ${st.sound_volume}`);
+  M.pico8ToggleSound();
+  check(st.side08_sound === 0 && st.side08_volume === 0 && m._side08_sound() === 0, 'pico8ToggleSound(): off (the page\'s "on" was side08_sound)');
+  M.pico8ToggleSound();
+  check(st.side08_sound === 1 && st.side08_volume === 1 && st.sound_volume === 32 && m._side08_volume() === 1 && sounds.at(-1) === 32,
+    `pico8ToggleSound() on at volume 0: 1 step, sound_volume ${st.sound_volume}, the core ${m._side08_volume()}`);
+  page.run(0.1);
+  check(px(67, 58) === 7 && px(71, 58) !== 7 && px(71, 60) === 7, 'the menu shows 1 block, then dashes');
 });
 
 scenario('pause menu: a page set to muted before runtime.js starts muted, in the menu too', async (check) => {
@@ -759,6 +770,12 @@ scenario('frame.html: the pause menu\'s QUIT ejects (menu closed, suspended; the
   page.run(0.5);
   check(st.is_paused === 0 && st.side08_suspended === 1 && page.rt.steps === steps, `QUIT: the menu closed (${st.is_paused}), suspended (${st.side08_suspended}), no step`);
   check(page.posted.some((p) => p.side08Event === 'quit'), 'the frame tells the host: {side08Event: \'quit\'}');
+  // the canvas: the cart's own screen (top half 1, bottom half 7), no menu
+  const cv = (x, y) => [...page.canvas.pixels.subarray((y * 128 + x) * 4, (y * 128 + x) * 4 + 3)].join();
+  const rgba = page.m._side08_frame_rgba();
+  check(page.canvasHash() === fnv1a(page.m.HEAPU8.subarray(rgba, rgba + 65536)) && px(60, 70) === 7 && px(60, 50) === 1 &&
+    cv(60, 70) === '255,241,232' && cv(60, 50) === '29,43,83',
+    `QUIT: the canvas shows the cart's own screen behind the play button, not the menu (${cv(60, 70)} at 60,70)`);
   // the host
   const b = h.els['b-begin'];
   check(b.hidden !== false, 'not held: no play button before');
@@ -788,6 +805,18 @@ scenario('frame.html: the pause menu\'s QUIT ejects (menu closed, suspended; the
   check(h.document.fullscreenElement === null, 'chosen again: out of full screen');
   h.post({ side08Event: 'quit' });
   check(b.hidden === false, 'quit while in full screen: the play button');
+  // resumed with the bar's button instead: the play button goes
+  h.post({ side08State: { begun: true, side08_suspended: 1, is_paused: 0, sound_volume: 256, system_messages: [], frame_number: 9, steps: 9 } });
+  const r = h.els['b-suspend'];
+  r.onclick.call(r);
+  check(b.hidden === true && h.sent.at(-1)?.side08 === 'resume', 'after QUIT, the bar\'s resume: resume sent, the play button hidden');
+  h.post({ side08State: { begun: true, side08_suspended: 0, is_paused: 0, sound_volume: 256, system_messages: [], frame_number: 10, steps: 10 } });
+  check(b.hidden === true, 'and it stays hidden once running (no longer ejected)');
+  // the sound button shows side08_sound: on at volume 0 is on
+  h.post({ side08State: { begun: true, side08_suspended: 0, is_paused: 0, sound_volume: 0, side08_sound: 1, side08_volume: 0, system_messages: [], frame_number: 11, steps: 11 } });
+  check(h.els['b-sound'].textContent === 'sound: on', `SOUND:ON at volume 0: the host's button says "${h.els['b-sound'].textContent}"`);
+  h.post({ side08State: { begun: true, side08_suspended: 0, is_paused: 0, sound_volume: 0, side08_sound: 0, side08_volume: 5, system_messages: [], frame_number: 12, steps: 12 } });
+  check(h.els['b-sound'].textContent === 'sound: off', 'off: "sound: off"');
 });
 const lit2 = (page, x0, y0, x1, y1) => menuTools(page).lit(x0, y0, x1, y1);
 

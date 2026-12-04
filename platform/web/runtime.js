@@ -97,7 +97,12 @@
 //                         side08_suspended (0/1: side08Runtime.suspend()),
 //                         side08_sound (0/1) and side08_volume (0-8): the
 //                         pause menu's SOUND and VOLUME, the same state as
-//                         sound_volume (side08_sound ? side08_volume * 32 : 0),
+//                         sound_volume (side08_sound ? side08_volume * 32 : 0).
+//                         The menu's SOUND:ON at volume 0 is on and silent:
+//                         sound_volume 0, side08_sound 1. A page's sound
+//                         button shows side08_sound; pico8ToggleSound()
+//                         turning the sound on at volume 0 sets the volume to
+//                         1 step, so the page's "on" is heard.
 //                         side08_quit_requests and side08_fullscreen_requests
 //                         (how many times QUIT and FULLSCREEN were chosen),
 //                         side08_fullscreen (0/1: what FULLSCREEN shows).
@@ -142,7 +147,10 @@
 //   A step that throws (a wasm trap) stops the stepping, says so in
 //   system_messages; load() and pico8Reset() start it again.
 //   side08Runtime.suspend(): no animation frame is asked for (the pending one
-//   is cancelled), no step, nothing drawn. The cart is not paused: its memory,
+//   is cancelled), no step, nothing drawn after it: a change the page made just
+//   before it and not yet drawn (load(), pico8Reset(), pico8SetPaused(): the
+//   pico8SetPaused(0) of frame.html's QUIT) is drawn first, so the canvas
+//   shows the cart as it is left; a step's frame is not. The cart is not paused: its memory,
 //   its frame count and is_paused are untouched, nothing is drawn over it.
 //   The keyboard's, the gamepad's and the mouse's held buttons are released
 //   (pico8_buttons is the page's). Hidden and offscreen don't restart it.
@@ -366,6 +374,7 @@
   let started = false; // the loop runs
   let crashed = false; // a trap: no call into the module until load() or pico8Reset()
   let dirty = true; // draw at the next animation frame
+  let pageChanged = false; // and the page changed the screen (load, reset, the pause): suspend() draws it
   let keyBits = 0; // the keyboard's held bits
   let padBits = 0; // the gamepad's
   let lastHeld = -1;
@@ -473,7 +482,7 @@
       lastHeld = -1; // given again to the restarted module
       lastMouse = '';
       syncState();
-      dirty = true;
+      dirty = pageChanged = true;
       callHooks('load', 'load', { afterTrap });
     }
     return r;
@@ -703,6 +712,7 @@
     const p = m._side08_frame_rgba();
     image.data.set(heap().subarray(p, p + 128 * 128 * 4));
     ctx2d.putImageData(image, 0, 0);
+    pageChanged = false;
   }
 
   // --- the loop ---
@@ -797,23 +807,24 @@
       crash(e, 'reset');
       return;
     }
-    dirty = true;
+    dirty = pageChanged = true;
     callHooks('load', 'reset', { afterTrap });
   }
   function pico8SetPaused(p) {
     if (!m || crashed) return;
     call(() => m._side08_set_paused(p ? 1 : 0));
     syncState();
-    dirty = true;
+    dirty = pageChanged = true;
   }
   function pico8TogglePaused() {
     if (!m || crashed) return;
     call(() => m._side08_toggle_paused());
     syncState();
-    dirty = true;
+    dirty = pageChanged = true;
   }
   function pico8ToggleSound() {
     soundOn = !soundOn;
+    if (soundOn && volume === 0) volume = 1; // on from the page is heard
     soundState();
     try {
       pushSound();
@@ -993,6 +1004,14 @@
     if (rafId && typeof g.cancelAnimationFrame === 'function') g.cancelAnimationFrame(rafId);
     rafId = 0;
     releaseInput();
+    if (pageChanged && dirty && cartLoaded && !crashed && moduleReady) {
+      dirty = false;
+      try {
+        draw();
+      } catch (e) {
+        console.error('side08: draw failed', e);
+      }
+    }
     if (moduleReady) {
       suspendHooked = true;
       callHooks('suspend');

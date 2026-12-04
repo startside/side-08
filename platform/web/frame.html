@@ -216,7 +216,7 @@
     document.getElementById('b-suspend').textContent = s.side08_suspended ? 'resume' : 'suspend';
     document.getElementById('b-begin').hidden = !ejected && (!held || s.begun || clicked);
     suspendedNow = !!s.side08_suspended;
-    document.getElementById('b-sound').textContent = 'sound: ' + (s.sound_volume > 0 ? 'on' : 'off');
+    document.getElementById('b-sound').textContent = 'sound: ' + ((s.side08_sound !== undefined ? s.side08_sound : s.sound_volume > 0) ? 'on' : 'off');
     statusEl.textContent = (s.begun ? '' : 'held  ') + 'frame ' + s.frame_number + '  steps ' + s.steps + (s.is_paused ? '  paused' : '') +
       (s.side08_suspended ? '  suspended' : '') +
       (s.side08_start_screen ? '  start screen ' + s.side08_start_screen : '') +
@@ -237,7 +237,14 @@
     clicked = true;
     send('begin');
   };
-  document.getElementById('b-suspend').onclick = function () { send(suspendedNow ? 'resume' : 'suspend'); };
+  document.getElementById('b-suspend').onclick = function () {
+    // resuming after a QUIT: the play button's resume, the play button gone
+    if (suspendedNow && ejected) {
+      ejected = false;
+      document.getElementById('b-begin').hidden = true;
+    }
+    send(suspendedNow ? 'resume' : 'suspend');
+  };
   document.getElementById('b-reset').onclick = function () { send('reset'); };
   document.getElementById('b-pause').onclick = function () { send('pause'); };
   document.getElementById('b-sound').onclick = function () { send('sound'); };

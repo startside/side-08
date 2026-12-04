@@ -137,7 +137,7 @@
   setInterval(function () {
     var s = pico8_state;
     document.getElementById('b-pause').textContent = s.is_paused ? 'resume' : 'pause';
-    document.getElementById('b-sound').textContent = 'sound: ' + (s.sound_volume > 0 ? 'on' : 'off');
+    document.getElementById('b-sound').textContent = 'sound: ' + ((s.side08_sound !== undefined ? s.side08_sound : s.sound_volume > 0) ? 'on' : 'off');
     document.getElementById('status').textContent =
       'frame ' + s.frame_number + (s.is_paused ? '  paused' : '') +
       (s.side08_start_screen ? '  start screen (' + (s.side08_start_screen === 1 ? 'error' : 'shutdown') + ')' : '') +
