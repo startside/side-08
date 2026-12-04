@@ -21,7 +21,7 @@ static std::string unescape(const std::string& s) {
     for (size_t i = 0; i < s.size(); i++) {
         if (s[i] == '\\' && i + 1 < s.size()) {
             char c = s[++i];
-            out += c == 'n' ? '\n' : c == 's' ? ' ' : c;
+            out += c == 'n' ? '\n' : c == 's' ? ' ' : c == 'r' ? '\r' : c == 't' ? '\t' : c == 'b' ? '\b' : c;
         } else {
             out += s[i];
         }
@@ -151,6 +151,14 @@ int main(int argc, char** argv) {
             }
             out("audio " + std::to_string(got) + " " + std::to_string(nonzero) + " " + std::to_string(peak) +
                 " " + hex32(fnv1a((const uint8_t*)p, got * 2)));
+        } else if (c == "frame_drawn") {
+            out("frame_drawn " + std::to_string(side08_frame_drawn()));
+        } else if (c == "cart_fps") {
+            out("cart_fps " + std::to_string(side08_cart_fps()));
+        } else if (c == "peek") {
+            out("peek " + arg(1) + " " + std::to_string(side08_ram()[num(arg(1))]));
+        } else if (c == "poke") {
+            side08_ram()[num(arg(1))] = (uint8_t)num(arg(2));
         } else if (c == "gpio_set") {
             side08_gpio()[num(arg(1))] = (uint8_t)num(arg(2));
         } else if (c == "gpio") {

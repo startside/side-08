@@ -239,14 +239,224 @@ set_paused 0`,
     ],
   },
   {
+    name: 'inputtest.p8: the menu bit held for 40 steps opens the menu once',
+    script: ['init', 'load test/carts/inputtest.p8', 'step 5', 'buttons 0x40',
+      ...Array.from({ length: 40 }, () => 'step\npaused'), 'buttons 0', 'step 2', 'paused', 'gpio 2'].join('\n'),
+    checks: (l) => {
+      const p = values(l, 'paused');
+      return [
+        [p.length === 41 && p.slice(0, 40).every((x) => x === '1'), 'paused at every one of the 40 steps'],
+        [p[40] === '1', 'still paused after the release'],
+      ];
+    },
+  },
+  {
+    name: 'palglitch.p8: the menu opens between steps, the cart\'s draw state is kept',
+    script: `init
+load test/carts/palglitch.p8
+step 5
+hash
+buttons 0x40
+step 1
+frame_drawn
+hash
+buttons 0
+step 5
+buttons 0x40
+step 1
+buttons 0
+paused
+hash
+step 1
+hash
+frame`,
+    checks: (l) => {
+      const f = value(l, 'frame');
+      return [
+        [value(l, 'hash', 1) !== value(l, 'hash', 0) && value(l, 'frame_drawn') === '1', 'the step that opens the menu draws the menu'],
+        [value(l, 'paused') === '0' && value(l, 'hash', 2) === value(l, 'hash', 0) && value(l, 'hash', 3) === value(l, 'hash', 0),
+          'closed: the frames are the cart\'s, as before the menu'],
+        [f.slice(0, 2) === '08' && f.slice(2 * 128 * 16, 2 * 128 * 16 + 2) === '01', 'pal(7, 8) still applies: the band is 8, below it 1'],
+      ];
+    },
+  },
+  {
+    name: 'inputtest.p8: closing always closes, even when the cart pokes 0x5f30 while paused',
+    script: `init
+load test/carts/inputtest.p8
+step 4
+set_paused 1
+gpio_set 8 1
+poke 0x5f30 1
+set_paused 0
+paused
+set_paused 1
+poke 0x5f30 1
+toggle_paused
+paused
+poke 0x5f30 1
+set_paused 1
+set_paused 1
+paused
+poke 0x5f30 1
+buttons 0x40
+step 1
+paused
+buttons 0
+step 2
+paused`,
+    checks: (l) => [
+      [values(l, 'set_paused').slice(0, 2).join() === '1,0' && value(l, 'paused', 0) === '0', 'set_paused(0) closes with 0x5f30 set'],
+      [value(l, 'toggle_paused') === '0' && value(l, 'paused', 1) === '0', 'toggle_paused closes with 0x5f30 set'],
+      [values(l, 'set_paused').slice(2).join() === '1,0,1' && value(l, 'paused', 2) === '1',
+        'opening refused once by 0x5f30; set_paused(1) twice forces the pause'],
+      [value(l, 'paused', 3) === '0', 'the menu bit closes it, 0x5f30 set'],
+    ],
+  },
+  {
+    name: 'inputtest.p8: load and reset drop pending input, held buttons ignored until released',
+    script: `init
+load test/carts/inputtest.p8
+step 4
+buttons 0x10
+load test/carts/inputtest.p8
+step 6
+gpio 0
+gpio 15
+buttons 0
+step 2
+buttons 0x10
+step 2
+gpio 0
+buttons 0
+key a
+mouse 10 20 1
+mouse 10 20 0
+reset
+step 4
+gpio 14
+gpio 12
+buttons 0x20
+buttons 0
+reset
+step 4
+gpio 1`,
+    checks: (l) => [
+      [values(l, 'gpio').slice(0, 2).join() === '0 0,15 0', 'O held through a load: neither btnp nor btn sees it'],
+      [value(l, 'gpio', 2) === '0 1', 'released, then pressed: counted'],
+      [values(l, 'gpio').slice(3, 5).join() === '14 0,12 0', 'a key and a click pending at a reset: dropped'],
+      [value(l, 'gpio', 5) === '1 0', 'an X tap pending at a reset: dropped'],
+    ],
+  },
+  {
+    name: 'inputtest.p8: btn() sees a tap shorter than a step; keys queue, one a frame',
+    script: `init
+load test/carts/inputtest.p8
+step 4
+buttons 0x10
+buttons 0
+step 2
+gpio 15
+gpio 0
+key a
+key b
+key \\r
+key \\b
+key \\t
+step 4
+gpio 14
+step 8
+gpio 14
+gpio 16
+gpio 17
+gpio 18
+gpio 19
+gpio 20`,
+    checks: (l) => [
+      [values(l, 'gpio').slice(0, 2).join() === '15 1,0 1', 'a tap between two steps: btn(4) true in one update, btnp(4) once'],
+      [value(l, 'gpio', 2) === '14 2', 'two working steps, two keys'],
+      [values(l, 'gpio').slice(3).join() === '14 5,16 97,17 98,18 13,19 8,20 9', 'all five, in order: a b \\r \\b \\t'],
+    ],
+  },
+  {
+    name: 'frame_drawn and cart_fps, at 30 and 60 fps',
+    script: `init
+load test/carts/inputtest.p8
+cart_fps
+frame_drawn
+step 1
+cart_fps
+frame_drawn
+step 1
+frame_drawn
+step 1
+frame_drawn
+set_paused 1
+step 1
+frame_drawn
+load test/carts/seedtest.p8
+step 1
+cart_fps
+frame_drawn
+step 1
+frame_drawn`,
+    checks: (l) => [
+      [values(l, 'cart_fps').join() === '0,30,60', 'cart_fps 0 before the code ran, 30 (_update), 60 (_update60)'],
+      [values(l, 'frame_drawn').join() === '0,0,1,0,1,1,1', '30 fps: 0 on the empty steps, 1 on the working ones and paused; 60 fps: 1 every step'],
+    ],
+  },
+  {
+    name: 'noloop.p8: code that ends without a loop',
+    script: `init
+load test/carts/noloop.p8
+step 1
+gpio 0
+step 1
+set_paused 1
+buttons 0x40
+step 1
+paused
+toggle_paused
+buttons 0
+step 1
+start_screen
+hash`,
+    checks: (l) => [
+      [values(l, 'step').join() === '1,2,2,2', 'the step its code runs in returns 1, then 2'],
+      [value(l, 'gpio') === '0 1', 'its code ran'],
+      [value(l, 'set_paused') === '0' && value(l, 'paused') === '0' && value(l, 'toggle_paused') === '0',
+        'the pause menu refused: set_paused, the menu bit, toggle_paused'],
+      [value(l, 'start_screen') === '0', 'not the start screen: the last frame stays'],
+    ],
+  },
+  {
+    name: 'seedtest.rom: a raw 32 KiB ROM runs as its .p8 does',
+    script: 'init\nload test/carts/seedtest.rom\nseed 65536\nstep 60\nhash\nload test/carts/seedtest.p8\nseed 65536\nstep 60\nhash',
+    checks: (l) => [
+      [value(l, 'load', 0) === '1', 'the ROM loads'],
+      [value(l, 'hash', 0) === value(l, 'hash', 1), `same frame as seedtest.p8 (${value(l, 'hash', 0)})`],
+    ],
+  },
+  {
+    name: 'side08_ram: the whole memory, peek and poke',
+    script: 'init\nload test/carts/inputtest.p8\nstep 2\npeek 24365\ngpio_set 3 77\npeek 24451\npoke 24452 88\ngpio 4',
+    checks: (l) => [
+      [value(l, 'peek', 0) === '24365 1', '0x5f2d: devkit mode on (bit 0)'],
+      [value(l, 'peek', 1) === '24451 77' && value(l, 'gpio') === '4 88', 'ram()+0x5f80 is gpio()'],
+    ],
+  },
+  {
     name: 'screenmodetest.p8: the frame as shown, for every screen mode',
     script: ['init', 'load test/carts/screenmodetest.p8', 'step 2', 'frame',
-      ...screenModes.flatMap((m) => [`gpio_set 0 ${m}`, 'step 1', 'frame', 'hash'])].join('\n'),
+      ...screenModes.flatMap((m) => [`gpio_set 0 ${m}`, 'step 1', 'frame', 'hash']),
+      'set_paused 1', 'step 1', 'frame', 'poke 24364 0', 'frame', 'poke 24364 135'].join('\n'),
     checks: (l) => {
       const frames = values(l, 'frame');
       return screenModes.map((m, i) => [frames[i + 1] === transform(frames[0], m), `mode ${m}`]).concat([
         [frames.slice(1).every((f) => f !== frames[0]), 'every mode changes the frame (the picture is asymmetric)'],
         [frames[1 + screenModes.indexOf(131)] === frames[1 + screenModes.indexOf(134)], '131 (flip both) and 134 (rotate 180) agree'],
+        [frames[frames.length - 1] === frames[frames.length - 2] && frames[frames.length - 1] !== frames[frames.length - 3],
+          'paused in mode 135: the menu is shown with no screen mode (frame_indexed equals the raw frame, as mode 0)'],
       ]);
     },
   },

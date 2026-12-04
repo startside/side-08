@@ -2,7 +2,8 @@
 // on the native build: same commands, same output lines (without native's "> ").
 //
 // A script is lines of space-separated words; '#' starts a comment line. In a
-// string argument, "\n" is a newline, "\s" a space, "\\" a backslash.
+// string argument, "\n" is a newline, "\s" a space, "\r", "\t", "\b" CR, tab and
+// backspace, "\\" a backslash.
 //
 //   init                    side08_init                      -> init <r>
 //   load <path>             side08_load_cart, a file (repo-relative path)  -> load <r>
@@ -21,6 +22,9 @@
 //   hash                    side08_frame_hash                -> hash <8 hex>
 //   frame                   side08_frame_indexed             -> frame <32768 hex>
 //   audio <n>               side08_audio_fill                -> audio <got> <non-zero> <peak> <fnv-1a>
+//   frame_drawn             side08_frame_drawn               -> frame_drawn <r>
+//   cart_fps                side08_cart_fps                  -> cart_fps <n>
+//   peek <a> / poke <a> <v> side08_ram()[a]                  -> peek <a> <v>
 //   gpio_set <i> <v>        side08_gpio()[i] = v
 //   gpio <i>                side08_gpio()[i]                 -> gpio <i> <v>
 //   save_put <key> <s>      side08_save_put
@@ -34,7 +38,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-const unescape = (s = '') => s.replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 's' ? ' ' : c));
+const unescape = (s = '') => s.replace(/\\(.)/g, (_, c) => ({ n: '\n', s: ' ', r: '\r', t: '\t', b: '\b' })[c] ?? c);
 const escape = (s) => s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/ /g, '\\s');
 const hex32 = (n) => (n >>> 0).toString(16).padStart(8, '0');
 
@@ -137,6 +141,10 @@ export function run(m, script, root) {
         out(`audio ${got} ${nonzero} ${peak} ${fnv1a(heap().subarray(p, p + got * 2))}`);
         break;
       }
+      case 'frame_drawn': out(`frame_drawn ${m._side08_frame_drawn()}`); break;
+      case 'cart_fps': out(`cart_fps ${m._side08_cart_fps()}`); break;
+      case 'peek': out(`peek ${a1} ${heap()[m._side08_ram() + num(a1)]}`); break;
+      case 'poke': heap()[m._side08_ram() + num(a1)] = num(a2); break;
       case 'gpio_set': heap()[m._side08_gpio() + num(a1)] = num(a2); break;
       case 'gpio': out(`gpio ${a1} ${heap()[m._side08_gpio() + num(a1)]}`); break;
       case 'save_put':
