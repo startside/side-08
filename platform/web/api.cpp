@@ -121,11 +121,11 @@ static bool startKeptCart() {
     return true;
 }
 
-// Whether the cart's code defined a global `name` (in its sandbox). The query
-// function removes itself: the cart's globals are left as they were.
+// Whether the cart's code defined a global `name` (looked up in its sandbox,
+// nothing run or written). The core answers false until the cart's first step
+// has run its code: both callers ask only after one.
 static bool cartDefines(const char* name) {
-    std::string code = std::string("function __side08_q() __side08_q = nil return ") + name + " ~= nil end";
-    return _vm->ExecuteLua(code, "__side08_q");
+    return _vm->CartDefines(name);
 }
 
 // The pause menu, opened or closed by the page (side08_set_paused, the menu
