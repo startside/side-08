@@ -473,11 +473,29 @@ async function frameSrcdoc(search, extra = {}) {
   const sent = [];
   const el = (id) => (els[id] ||= { id, textContent: '', srcdoc: '', onclick: null, addEventListener() {}, focus() {}, contentWindow: { postMessage: (m) => sent.push(m) } });
   const hostListeners = [];
+  const docListeners = [];
   const served = [];
+  // full screen: the host page's document, and the frame element's requestFullscreen
+  const fullscreen = { requests: 0 };
+  const document = {
+    getElementById: el,
+    querySelectorAll: () => [],
+    addEventListener: (type, fn) => docListeners.push([type, fn]),
+    fullscreenElement: null,
+    exitFullscreen() {
+      this.fullscreenElement = null;
+      return Promise.resolve();
+    },
+  };
+  el('widget').requestFullscreen = () => {
+    fullscreen.requests++;
+    document.fullscreenElement = el('widget');
+    return Promise.resolve();
+  };
   const host = {
     console, URLSearchParams, URL, btoa, Uint8Array, String, Math, RegExp,
     location: { search, href: 'http://localhost:8000/frame.html', origin: 'http://localhost:8000' },
-    document: { getElementById: el, querySelectorAll: () => [] },
+    document,
     addEventListener: (type, fn) => hostListeners.push([type, fn]),
     fetch: async (url) => {
       served.push(url);
@@ -492,7 +510,8 @@ async function frameSrcdoc(search, extra = {}) {
   for (let i = 0; i < 100 && !el('widget').srcdoc; i++) await new Promise((r) => setTimeout(r, 10));
   // the frame posting its state to the host
   const post = (data) => hostListeners.forEach(([type, fn]) => type === 'message' && fn({ source: el('widget').contentWindow, data }));
-  return { srcdoc: el('widget').srcdoc, served, els, sent, post };
+  const fireDoc = (type) => docListeners.forEach(([t, fn]) => t === type && fn({ type }));
+  return { srcdoc: el('widget').srcdoc, served, els, sent, post, document, fullscreen, fireDoc };
 }
 
 scenario('frame.html: its srcdoc plays with nothing fetched inside the frame (Node imitates the frame: the opaque origin and the sandbox are proved only in a browser)', async (check, note) => {
@@ -599,6 +618,178 @@ scenario('frame.html ?held=1: the play button stays hidden once clicked; a faile
   page.run(0.3);
   check(page.context.pico8_state.system_messages.length === 0 && page.rt.steps === 0 && page.m !== null, `an empty _cartdat: begun with no cart, nothing said (${JSON.stringify(page.context.pico8_state.system_messages)})`);
 });
+
+// The pause menu, on pausemenu.p8: the frame's indexed pixels, and presses as a
+// page makes them (pico8_buttons, 0.1 s held, 0.1 s released).
+function menuTools(page) {
+  const btn = page.context.pico8_buttons;
+  const px = (x, y) => page.m.HEAPU8[page.m._side08_frame_indexed() + y * 128 + x];
+  const lit = (x0, y0, x1, y1, c = 7) => {
+    let n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (px(x, y) === c) n++;
+    return n;
+  };
+  const press = (...bits) => {
+    for (const b of bits) {
+      btn[0] = b;
+      page.run(0.1);
+      btn[0] = 0;
+      page.run(0.1);
+    }
+  };
+  return { px, lit, press, DOWN: 8, UP: 4, LEFT: 1, RIGHT: 2, O: 0x10, X: 0x20, MENU: 0x40 };
+}
+
+scenario('pause menu: QUIT and FULLSCREEN shown when the page handles them (Module.side08Quit, side08Fullscreen); their hooks and pico8_state', async (check) => {
+  const calls = { quit: 0, fullscreen: 0 };
+  const page = await startPage({ cart: cart('pausemenu.p8'), hooks: { quit: [() => calls.quit++], fullscreen: [() => calls.fullscreen++] } });
+  const st = page.context.pico8_state;
+  const M = page.context.Module;
+  const { px, lit, press, DOWN, O } = menuTools(page);
+  page.run(0.3);
+  M.pico8SetPaused(1);
+  page.run(0.1);
+  check(px(100, 48) === 7 && px(100, 44) !== 7, 'not handled: continue, options, reset cart (the frame from y 48)');
+  M.pico8SetPaused(0);
+  M.side08Quit = true;
+  M.side08Fullscreen = true;
+  page.run(0.1);
+  M.pico8SetPaused(1);
+  page.run(0.1);
+  check(px(100, 44) === 7, 'Module.side08Quit: QUIT shown, last (4 items, the frame from y 44)');
+  press(DOWN, DOWN, DOWN, O);
+  check(calls.quit === 1 && st.side08_quit_requests === 1 && st.is_paused === 1,
+    `QUIT chosen: the quit hook (${calls.quit}), side08_quit_requests ${st.side08_quit_requests}; the menu stays open (${st.is_paused})`);
+  M.pico8SetPaused(0);
+  M.pico8SetPaused(1);
+  page.run(0.1);
+  press(DOWN, O);
+  check(px(100, 40) === 7, 'Module.side08Fullscreen: FULLSCREEN in OPTIONS (5 items, the frame from y 40)');
+  press(DOWN, DOWN);
+  // "fullscreen:off", selected at x 35 on row 62: its last character at x 87 to 89
+  check(lit(87, 62, 89, 66) > 0 && st.side08_fullscreen === 0, 'FULLSCREEN:OFF');
+  press(O);
+  check(calls.fullscreen === 1 && st.side08_fullscreen_requests === 1 && calls.quit === 1,
+    `FULLSCREEN chosen: the fullscreen hook (${calls.fullscreen}), side08_fullscreen_requests ${st.side08_fullscreen_requests}`);
+  page.rt.setFullscreen(true);
+  page.run(0.1);
+  check(st.side08_fullscreen === 1 && lit(87, 62, 89, 66) === 0 && lit(83, 62, 85, 66) > 0, 'side08Runtime.setFullscreen(true): FULLSCREEN:ON');
+  page.rt.setFullscreen(null);
+  page.document.fullscreenElement = page.canvas;
+  page.run(0.1);
+  check(st.side08_fullscreen === 1, 'setFullscreen(null): document.fullscreenElement says it');
+  page.document.fullscreenElement = null;
+  page.run(0.1);
+  check(st.side08_fullscreen === 0 && lit(87, 62, 89, 66) > 0, 'out of full screen: FULLSCREEN:OFF again');
+});
+
+scenario('pause menu: SOUND and VOLUME and pico8ToggleSound are one state (pico8_state.sound_volume, the sound hooks)', async (check) => {
+  const sounds = [];
+  const page = await startPage({ cart: cart('pausemenu.p8'), hooks: { sound: [(rt, v) => sounds.push(v)] } });
+  const st = page.context.pico8_state;
+  const M = page.context.Module;
+  const m = page.m;
+  const { px, press, DOWN, LEFT, RIGHT, O } = menuTools(page);
+  page.run(0.3);
+  check(st.sound_volume === 256 && st.side08_sound === 1 && st.side08_volume === 8 && m._side08_sound() === 1 && m._side08_volume() === 8,
+    'at the start: on, volume 8 of 8, sound_volume 256, the core the same');
+  M.pico8ToggleSound();
+  check(st.sound_volume === 0 && st.side08_sound === 0 && m._side08_sound() === 0 && sounds.join() === '0', 'pico8ToggleSound(): off, in the core too, the sound hook told 0');
+  M.pico8SetPaused(1);
+  page.run(0.1);
+  press(DOWN, O);
+  // OPTIONS: sound:off selected (y 50), the volume (y 58) as dots: a hollow 3x3 square from x 66
+  check(px(66, 58) !== 7 && px(66, 59) === 7 && px(67, 60) !== 7, 'the menu shows the page\'s off: dots');
+  press(O);
+  check(st.sound_volume === 256 && st.side08_sound === 1 && sounds.join() === '0,256', `O on SOUND: on again, sound_volume ${st.sound_volume}, the sound hook told 256`);
+  check(px(66, 58) === 7 && px(67, 60) === 7, 'blocks');
+  press(DOWN, LEFT);
+  check(st.sound_volume === 224 && st.side08_volume === 7 && m._side08_volume() === 7 && sounds.at(-1) === 224, `left on VOLUME: 7 steps, sound_volume ${st.sound_volume}`);
+  press(RIGHT, RIGHT);
+  check(st.sound_volume === 256 && sounds.at(-1) === 256, 'right: 8 steps, no more');
+  press(LEFT, LEFT, LEFT);
+  M.pico8ToggleSound();
+  check(st.sound_volume === 0 && m._side08_volume() === 5, 'pico8ToggleSound(): off, the volume kept (5)');
+  M.pico8ToggleSound();
+  check(st.sound_volume === 160 && st.side08_volume === 5 && m._side08_sound() === 1, `on again at 5 steps: sound_volume ${st.sound_volume}`);
+  page.run(0.1);
+  // VOLUME selected: its steps one pixel right, from x 67: 5 blocks, then dashes
+  check(px(83, 58) === 7 && px(87, 58) !== 7 && px(87, 60) === 7, 'the menu shows the page\'s on, at 5 steps');
+});
+
+scenario('pause menu: a page set to muted before runtime.js starts muted, in the menu too', async (check) => {
+  const page = await startPage({ cart: cart('pausemenu.p8'), globals: { pico8_state: { sound_volume: 0 } } });
+  const st = page.context.pico8_state;
+  check(st.sound_volume === 0 && st.side08_sound === 0 && st.side08_volume === 8 && page.m._side08_sound() === 0, 'muted: sound off, volume 8');
+});
+
+scenario('pause menu: CONTROLS says how many gamepads the page sees', async (check) => {
+  const page = await startPage({ cart: cart('pausemenu.p8') });
+  const { px, press, DOWN, O, MENU } = menuTools(page);
+  page.run(0.3);
+  press(MENU, DOWN, O, DOWN, DOWN, O);
+  // "<n> joysticks detected" at x 24, y 99, in 13: the digit's third row
+  check(px(19, 19) === 7 && px(24, 101) === 13 && px(25, 101) !== 13, '"0 joysticks detected"');
+  page.pads.push({ connected: true, buttons: [], axes: [] });
+  page.run(0.1);
+  check(page.context.pico8_gamepads.count === 1 && px(24, 101) !== 13 && px(25, 101) === 13, '"1 joysticks detected" once a gamepad is seen');
+  press(O);
+  check(px(19, 19) === 7, 'O doesn\'t leave CONTROLS');
+  press(MENU);
+  check(page.context.pico8_state.is_paused === 0, 'the menu button closes it all');
+});
+
+scenario('frame.html: the pause menu\'s QUIT ejects (menu closed, suspended; the host shows the play button, which resumes); FULLSCREEN toggles the frame\'s full screen', async (check) => {
+  const h = await frameSrcdoc('?cart=test/pausemenu.p8');
+  const inner = [...h.srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
+  check(/side08Quit: true, side08Fullscreen: true/.test(inner[0]), 'the frame handles QUIT and FULLSCREEN');
+  const page = makePage({ scripts: inner });
+  for (let i = 0; i < 500 && !page.posted.some((p) => p.side08Saves === 'getAll'); i++) await later();
+  const ask = page.posted.find((p) => p.side08Saves === 'getAll');
+  page.fire('win:', 'message', { source: page.context.parent, data: { side08Saves: 'all', id: ask && ask.id, saves: {} } });
+  await page.rt.ready;
+  const st = page.context.pico8_state;
+  const send = (data) => page.fire('win:', 'message', { source: page.context.parent, data });
+  const { px, press, DOWN, O, MENU } = menuTools(page);
+  page.run(0.3);
+  press(MENU);
+  check(px(100, 44) === 7, 'QUIT in the frame\'s menu');
+  press(DOWN, DOWN, DOWN, O);
+  const steps = page.rt.steps;
+  page.run(0.5);
+  check(st.is_paused === 0 && st.side08_suspended === 1 && page.rt.steps === steps, `QUIT: the menu closed (${st.is_paused}), suspended (${st.side08_suspended}), no step`);
+  check(page.posted.some((p) => p.side08Event === 'quit'), 'the frame tells the host: {side08Event: \'quit\'}');
+  // the host
+  const b = h.els['b-begin'];
+  check(b.hidden !== false, 'not held: no play button before');
+  h.post({ side08Event: 'quit' });
+  check(b.hidden === false, 'quit: the host shows the play button');
+  h.post({ side08State: { begun: true, side08_suspended: 1, is_paused: 0, sound_volume: 256, system_messages: [], frame_number: 9, steps: 9 } });
+  check(b.hidden === false, 'a state post keeps it shown');
+  b.onclick.call(b);
+  check(b.hidden === true && h.sent.at(-1)?.side08 === 'resume', 'clicked: hidden, resume sent (not begin)');
+  send({ side08: 'resume' });
+  page.run(0.5);
+  check(st.side08_suspended === 0 && page.rt.steps > steps && st.is_paused === 0, 'resumed: the cart runs, unpaused');
+  // FULLSCREEN
+  press(MENU, DOWN, O);
+  check(px(100, 40) === 7, 'FULLSCREEN in the frame\'s OPTIONS');
+  press(DOWN, DOWN, O);
+  check(page.posted.some((p) => p.side08Event === 'fullscreen') && st.is_paused === 1, 'the frame tells the host: {side08Event: \'fullscreen\'}; the menu stays');
+  h.post({ side08Event: 'fullscreen' });
+  check(h.fullscreen.requests === 1 && h.document.fullscreenElement === h.els.widget, 'the host puts the frame in full screen');
+  h.fireDoc('fullscreenchange');
+  const said = h.sent.at(-1);
+  check(said && said.side08 === 'fullscreen' && said.on === true, `the host tells the frame: ${JSON.stringify(said)}`);
+  send(said);
+  page.run(0.1);
+  check(st.side08_fullscreen === 1 && lit2(page, 83, 62, 85, 66) > 0 && lit2(page, 87, 62, 89, 66) === 0, 'the frame\'s menu: FULLSCREEN:ON');
+  h.post({ side08Event: 'fullscreen' });
+  check(h.document.fullscreenElement === null, 'chosen again: out of full screen');
+  h.post({ side08Event: 'quit' });
+  check(b.hidden === false, 'quit while in full screen: the play button');
+});
+const lit2 = (page, x0, y0, x1, y1) => menuTools(page).lit(x0, y0, x1, y1);
 
 scenario('shell.html and frame.html: ?cartjs= / ?cart= take relative paths on the server only', async (check) => {
   for (const file of ['shell.html', 'frame.html']) {

@@ -647,6 +647,32 @@ scenario('mute: a gain of 0; the pulls go on and stat(50) advances', async (chec
   check(gn.gain.target === 0.5, `the page sets sound_volume 128: gain ramped to ${gn.gain.target}`);
 });
 
+scenario('the pause menu\'s SOUND and VOLUME: the gain follows them, one state with pico8ToggleSound', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 48000 } });
+  await page.gesture();
+  page.run(1);
+  const gn = page.audio.ctx.gains[0];
+  const st = page.context.pico8_state;
+  const btn = page.context.pico8_buttons;
+  const press = (...bits) => {
+    for (const b of bits) {
+      btn[0] = b;
+      page.run(0.1);
+      btn[0] = 0;
+      page.run(0.1);
+    }
+  };
+  // the menu, OPTIONS, down to VOLUME, left: 7 steps of 8
+  press(0x40, 8, 0x10, 8, 1);
+  check(st.side08_volume === 7 && st.sound_volume === 224 && gn.gain.target === 0.875, `VOLUME left: sound_volume ${st.sound_volume}, gain ramped to ${gn.gain.target}`);
+  // up to SOUND, O: off
+  press(4, 0x10);
+  check(st.side08_sound === 0 && st.sound_volume === 0 && gn.gain.target === 0, `SOUND off: gain ramped to ${gn.gain.target}`);
+  page.context.Module.pico8ToggleSound();
+  page.run(0.1);
+  check(st.side08_sound === 1 && page.m._side08_sound() === 1 && gn.gain.target === 0.875, `pico8ToggleSound(): on, at the menu's volume: gain ${gn.gain.target}; the menu's SOUND on (${page.m._side08_sound()})`);
+});
+
 scenario('a stall (a 5 s frame): no burst of pulls for it; the queue recovers', async (check) => {
   const page = await makePage({ audio: { sampleRate: 48000 } });
   await page.gesture();

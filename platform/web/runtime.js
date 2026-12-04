@@ -68,6 +68,20 @@
 //                         the cart before the next step; after each step all 128
 //                         come back from the cart.
 //   pico8_audio_context   left to the sound (audio.js, phase 3).
+//   Module.side08Quit     truthy: the page handles QUIT, which the pause menu
+//                         then shows, last (PICO-8's native app has it). Read
+//                         before every step: a page may set it at any time.
+//                         Choosing it calls the quit hooks; the runtime does
+//                         nothing else (the menu stays open: the page closes
+//                         it, suspends, ejects, as QUIT means to it).
+//   Module.side08Fullscreen  truthy: the page handles full screen, which the
+//                         pause menu's OPTIONS then shows (FULLSCREEN:ON/OFF,
+//                         after VOLUME). Choosing it calls the fullscreen
+//                         hooks; the page goes in or out of full screen.
+//                         ON/OFF is document.fullscreenElement, or what the
+//                         page last gave side08Runtime.setFullscreen(on) (a
+//                         framed player whose frame the host page puts in full
+//                         screen: inside the frame, fullscreenElement stays null).
 //
 // --- What the runtime gives (runtime -> page) ----------------------------------
 //   pico8_state           is_paused (0/1), frame_number (steps since the cart
@@ -80,12 +94,20 @@
 //                         hook; the page may empty it), and ours:
 //                         side08_start_screen (0, 1 error, 2 shutdown: api.h's
 //                         side08_start_screen()), side08_error (the message),
-//                         side08_suspended (0/1: side08Runtime.suspend()).
-//   pico8_gamepads.count  gamepads connected (the runtime polls them).
+//                         side08_suspended (0/1: side08Runtime.suspend()),
+//                         side08_sound (0/1) and side08_volume (0-8): the
+//                         pause menu's SOUND and VOLUME, the same state as
+//                         sound_volume (side08_sound ? side08_volume * 32 : 0),
+//                         side08_quit_requests and side08_fullscreen_requests
+//                         (how many times QUIT and FULLSCREEN were chosen),
+//                         side08_fullscreen (0/1: what FULLSCREEN shows).
+//   pico8_gamepads.count  gamepads connected (the runtime polls them); the
+//                         pause menu's CONTROLS says "<count> JOYSTICKS DETECTED".
 //   Module.pico8Reset()            restart the cart from its kept bytes
 //   Module.pico8SetPaused(p)       open (truthy) or close the pause menu
 //   Module.pico8TogglePaused()
-//   Module.pico8ToggleSound()      flips sound_volume, calls the sound hooks
+//   Module.pico8ToggleSound()      sound on or off (the pause menu's SOUND too;
+//                                  VOLUME kept), calls the sound hooks
 //   Module.pico8ToggleControlMenu(), pico8DragOver(), pico8DragStop(): no-ops
 //   (also as plain globals of the same names, for pages that call them so)
 //
@@ -133,7 +155,7 @@
 //
 // --- Hooks (for audio.js, saves.js: they add their own file, no edit here) ----
 //   window.side08Hooks = { beforeFirstStep: [], afterStep: [], hidden: [], sound: [], load: [],
-//                          suspend: [], resume: [], begin: [] }
+//                          suspend: [], resume: [], begin: [], quit: [], fullscreen: [] }
 //   made by whichever script runs first; push functions into the arrays:
 //     begin(rt)              held only: once, synchronously inside the first
 //                            side08Runtime.begin(cart), before side08.js's
@@ -178,7 +200,13 @@
 //                            Called while rt.crashed too. 'offscreen' can come
 //                            before the first step (a canvas below the fold)
 //                            and again for a new Module.canvas out of view.
-//     sound(rt, volume)      pico8ToggleSound(): the new pico8_state.sound_volume.
+//     sound(rt, volume)      pico8ToggleSound(), or the pause menu's SOUND or
+//                            VOLUME (after the step): the new
+//                            pico8_state.sound_volume.
+//     quit(rt)               the pause menu's QUIT was chosen (Module.side08Quit),
+//                            after the step; the menu is still open.
+//     fullscreen(rt)         the pause menu's FULLSCREEN was chosen
+//                            (Module.side08Fullscreen), after the step.
 //     load(rt, reason, info) a cart (re)started: 'load' (the first cart or
 //                            load()), 'reset' (pico8Reset()), 'cart' (the core
 //                            restarted or changed carts within a step: a cart's
@@ -252,6 +280,8 @@
 //               begin() error comes first). Bytes are taken whole (the 32,768-
 //               byte cut is _cartdat's only: a .p8.png is longer).
 //     suspend(), resume()  see the loop above.
+//     setFullscreen(on)  what the pause menu's FULLSCREEN shows: true/false,
+//               or null for document.fullscreenElement (the default).
 //     steps     side08_step() calls that stepped, since the start.
 //     state     = pico8_state.
 //     crashed   read-only: true after a step threw, until pico8Reset() or
@@ -273,6 +303,11 @@
   if (!g.pico8_gpio || typeof g.pico8_gpio.length !== 'number') g.pico8_gpio = new Array(128);
   if (!g.pico8_gamepads || typeof g.pico8_gamepads !== 'object') g.pico8_gamepads = { count: 0 };
   const state = (g.pico8_state = g.pico8_state || {});
+  // The sound: on or off, and the volume in the pause menu's 8 steps; one state
+  // with the core's (pushed to it, read back when its menu changed them).
+  const VOLUME_STEPS = 8;
+  let soundOn = (state.sound_volume ?? 256) > 0;
+  let volume = soundOn ? Math.max(1, Math.min(VOLUME_STEPS, Math.round((state.sound_volume ?? 256) / 32))) : VOLUME_STEPS;
   Object.assign(state, {
     is_paused: 0,
     frame_number: 0,
@@ -284,13 +319,19 @@
     side08_start_screen: 0,
     side08_error: '',
     side08_suspended: 0,
+    side08_sound: soundOn ? 1 : 0,
+    side08_volume: volume,
+    side08_quit_requests: 0,
+    side08_fullscreen_requests: 0,
+    side08_fullscreen: 0,
   });
+  state.sound_volume = soundOn ? volume * 32 : 0; // in the menu's steps
   if (!Array.isArray(state.system_messages)) state.system_messages = [];
   const say = (msg) => state.system_messages.push(msg);
   const errText = (e) => String(e && e.message ? e.message : e);
 
   const hooks = (g.side08Hooks = g.side08Hooks || {});
-  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume', 'begin']) if (!Array.isArray(hooks[k])) hooks[k] = [];
+  for (const k of ['beforeFirstStep', 'afterStep', 'hidden', 'sound', 'load', 'suspend', 'resume', 'begin', 'quit', 'fullscreen']) if (!Array.isArray(hooks[k])) hooks[k] = [];
 
   // A wasm trap, from any realm (the module may come from another).
   const isTrap = (e) =>
@@ -343,6 +384,7 @@
     begin,
     suspend,
     resume,
+    setFullscreen,
   });
   Object.defineProperty(rt, 'crashed', { get: () => crashed, enumerable: true });
 
@@ -518,6 +560,65 @@
     }
   }
 
+  // The pause menu's host items and the joysticks, given to the core when they
+  // change (read before every step).
+  let fullscreenSet = null; // setFullscreen(): null for document.fullscreenElement
+  let lastHost = '';
+  function fullscreenNow() {
+    if (fullscreenSet !== null) return fullscreenSet ? 1 : 0;
+    const d = typeof document !== 'undefined' ? document : null;
+    return d && (d.fullscreenElement || d.webkitFullscreenElement) ? 1 : 0;
+  }
+  function pushHost() {
+    if (!m || crashed) return;
+    const quit = Module.side08Quit ? 1 : 0;
+    const full = Module.side08Fullscreen ? 1 : 0;
+    const on = fullscreenNow();
+    const pads = g.pico8_gamepads.count | 0;
+    state.side08_fullscreen = on;
+    const key = `${quit},${full},${on},${pads}`;
+    if (key === lastHost) return;
+    m._side08_set_host_quit(quit);
+    m._side08_set_host_fullscreen(full);
+    m._side08_set_fullscreen(on);
+    m._side08_set_joysticks(pads);
+    lastHost = key;
+  }
+  function setFullscreen(on) {
+    fullscreenSet = on == null ? null : !!on;
+    state.side08_fullscreen = fullscreenNow();
+  }
+
+  // The sound: the page's state to the core, and pico8_state from it.
+  function soundState() {
+    state.side08_sound = soundOn ? 1 : 0;
+    state.side08_volume = volume;
+    state.sound_volume = soundOn ? volume * 32 : 0;
+  }
+  function pushSound() {
+    if (!m || crashed) return;
+    m._side08_set_sound(soundOn ? 1 : 0);
+    m._side08_set_volume(volume);
+  }
+  // What the pause menu did in the step: QUIT, FULLSCREEN, SOUND or VOLUME.
+  function menuEvents() {
+    const ev = m._side08_menu_events();
+    if (ev & 4) {
+      soundOn = !!m._side08_sound();
+      volume = m._side08_volume();
+      soundState();
+      callHooks('sound', state.sound_volume);
+    }
+    if (ev & 1) {
+      state.side08_quit_requests++;
+      callHooks('quit');
+    }
+    if (ev & 2) {
+      state.side08_fullscreen_requests++;
+      callHooks('fullscreen');
+    }
+  }
+
   function pushMouse() {
     const pm = g.pico8_mouse;
     const key = `${pm[0] | 0},${pm[1] | 0},${pm[2] | 0}`;
@@ -613,6 +714,7 @@
     pushButtons();
     pushMouse();
     pushGpio();
+    pushHost();
     const before = m._side08_frame_count();
     const r = call(() => m._side08_step());
     if (r > 0) {
@@ -623,6 +725,7 @@
     syncState();
     // The core (re)started a cart within the step: its frame count is back at 0.
     if (r > 0 && before > 0 && m._side08_frame_count() === 0) callHooks('load', 'cart', { afterTrap: false });
+    menuEvents();
     callHooks('afterStep', r, info);
     return r;
   }
@@ -710,7 +813,14 @@
     dirty = true;
   }
   function pico8ToggleSound() {
-    state.sound_volume = state.sound_volume > 0 ? 0 : 256;
+    soundOn = !soundOn;
+    soundState();
+    try {
+      pushSound();
+    } catch (e) {
+      if (isTrap(e)) crash(e, 'sound');
+      else throw e;
+    }
     callHooks('sound', state.sound_volume);
   }
   const noop = () => {};
@@ -952,6 +1062,8 @@
     if (!made._side08_init()) throw new Error('side08: init failed');
     m = made;
     rt.module = m;
+    pushSound();
+    pushHost();
     listen();
     return m;
   }

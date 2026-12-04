@@ -14,6 +14,14 @@
   {side08: 'reset' | 'pause' | 'sound' | 'suspend' | 'resume' | 'begin'}; the
   frame sends its pico8_state back four times a second ({side08State: {...}}).
 
+  The pause menu has QUIT and FULLSCREEN (Module.side08Quit and
+  Module.side08Fullscreen in the frame): QUIT is the eject (the frame closes
+  the menu and suspends, the host shows the play button again, which resumes),
+  and FULLSCREEN puts the frame in full screen or takes it out, as the host's
+  own button does. The frame sends {side08Event: 'quit' | 'fullscreen'}; the
+  host sends {side08: 'fullscreen', on} when its full screen changes, for the
+  menu's FULLSCREEN:ON/OFF.
+
   ?held=1 starts the frame held (Module.side08Start = 'held'), as Startside's
   widget does behind its cover: nothing runs until the play button sends
   'begin' (side08Runtime.begin(the cart)).
@@ -95,6 +103,7 @@
       if (e.data.side08 === 'sound') Module.pico8ToggleSound();
       if (e.data.side08 === 'suspend') side08Runtime.suspend();
       if (e.data.side08 === 'resume') side08Runtime.resume();
+      if (e.data.side08 === 'fullscreen') side08Runtime.setFullscreen(!!e.data.on);
       if (e.data.side08 === 'begin') {
         // The export's _cartdat may run past the ROM: its first 32,768 bytes
         // are the ROM (as runtime.js cuts it for a first cart; begin() and
@@ -109,6 +118,14 @@
       }
     });
     var asked = false; // begin was sent once already: the next ones are load()s
+    // The pause menu's QUIT ejects: the menu closed, the player suspended; the
+    // host shows the play button. FULLSCREEN is the host's to do.
+    side08Hooks.quit.push(function () {
+      Module.pico8SetPaused(0);
+      side08Runtime.suspend();
+      parent.postMessage({ side08Event: 'quit' }, '*');
+    });
+    side08Hooks.fullscreen.push(function () { parent.postMessage({ side08Event: 'fullscreen' }, '*'); });
     // Begun: the module made and the loop started (ready resolved).
     var begun = false;
     side08Runtime.ready.then(function () { begun = true; }, function () {});
@@ -117,6 +134,7 @@
       var s = pico8_state;
       parent.postMessage({ side08State: {
         is_paused: s.is_paused, frame_number: s.frame_number, sound_volume: s.sound_volume, side08_suspended: s.side08_suspended,
+        side08_sound: s.side08_sound, side08_volume: s.side08_volume, side08_fullscreen: s.side08_fullscreen,
         begun: begun,
         side08_start_screen: s.side08_start_screen, system_messages: s.system_messages.slice(),
         steps: side08Runtime.steps,
@@ -146,7 +164,7 @@
   ]).then(function (r) {
     var single = r[0], runtime = r[1], worklet = r[2], audio = r[3], saves = r[4], cartScript = r[5], cartB64 = r[6];
     if (!cartScript && !cartB64) throw new Error('give ?cart=<file> or ?cartjs=<file>');
-    var setup = 'var Module = { canvas: document.getElementById("canvas") };\n' +
+    var setup = 'var Module = { canvas: document.getElementById("canvas"), side08Quit: true, side08Fullscreen: true };\n' +
       (held ? 'Module.side08Start = "held";\n' : '') +
       (cartB64 ? 'Module.side08Cart = { base64: "' + cartB64 + '" };\n' : '');
     frame.srcdoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
@@ -196,7 +214,7 @@
     var s = e.data.side08State;
     document.getElementById('b-pause').textContent = s.is_paused ? 'unpause' : 'pause';
     document.getElementById('b-suspend').textContent = s.side08_suspended ? 'resume' : 'suspend';
-    document.getElementById('b-begin').hidden = !held || s.begun || clicked;
+    document.getElementById('b-begin').hidden = !ejected && (!held || s.begun || clicked);
     suspendedNow = !!s.side08_suspended;
     document.getElementById('b-sound').textContent = 'sound: ' + (s.sound_volume > 0 ? 'on' : 'off');
     statusEl.textContent = (s.begun ? '' : 'held  ') + 'frame ' + s.frame_number + '  steps ' + s.steps + (s.is_paused ? '  paused' : '') +
@@ -208,14 +226,40 @@
   function send(what) { frame.contentWindow.postMessage({ side08: what }, '*'); frame.focus(); }
   var suspendedNow = false;
   var clicked = false; // the play button stays hidden once clicked, while the frame starts
-  document.getElementById('b-begin').onclick = function () { clicked = true; this.hidden = true; send('begin'); };
+  var ejected = false; // the pause menu's QUIT: the play button resumes
+  document.getElementById('b-begin').onclick = function () {
+    this.hidden = true;
+    if (ejected) {
+      ejected = false;
+      send('resume');
+      return;
+    }
+    clicked = true;
+    send('begin');
+  };
   document.getElementById('b-suspend').onclick = function () { send(suspendedNow ? 'resume' : 'suspend'); };
   document.getElementById('b-reset').onclick = function () { send('reset'); };
   document.getElementById('b-pause').onclick = function () { send('pause'); };
   document.getElementById('b-sound').onclick = function () { send('sound'); };
-  document.getElementById('b-full').onclick = function () {
-    if (document.fullscreenElement) document.exitFullscreen(); else frame.requestFullscreen();
-  };
+  function toggleFull() {
+    var p = document.fullscreenElement ? document.exitFullscreen() : frame.requestFullscreen();
+    if (p && p.catch) p.catch(function (err) { statusEl.textContent += '\nfull screen: ' + err; });
+  }
+  document.getElementById('b-full').onclick = toggleFull;
+  document.addEventListener('fullscreenchange', function () {
+    frame.contentWindow.postMessage({ side08: 'fullscreen', on: document.fullscreenElement === frame }, '*');
+  });
+  // The frame's pause menu: QUIT ejects (the play button resumes), FULLSCREEN
+  // toggles the frame's full screen.
+  window.addEventListener('message', function (e) {
+    if (e.source !== frame.contentWindow || !e.data || typeof e.data.side08Event !== 'string') return;
+    if (e.data.side08Event === 'quit') {
+      ejected = true;
+      document.getElementById('b-begin').hidden = false;
+      if (document.fullscreenElement) document.exitFullscreen();
+    }
+    if (e.data.side08Event === 'fullscreen') toggleFull();
+  });
   document.querySelectorAll('#bar button').forEach(function (b) {
     b.addEventListener('mousedown', function (e) { e.preventDefault(); });
   });
