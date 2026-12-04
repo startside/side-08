@@ -765,6 +765,70 @@ scenario('bridge (saves.js in a frame): only the answer of the right type, from 
   check(ids[0] !== ids[1], `each page its own ids: ${ids.join(', ')}`);
 });
 
+
+// A step that traps after scribbling over the save's bytes (0x5e08: dget(2)), as
+// a half-done write would. Calls into the module while crashed are counted.
+function trapNextStep(page) {
+  const m = page.m;
+  const step = m._side08_step;
+  const watched = { flush: 0, put: 0 };
+  const flush = m._side08_save_flush;
+  const ccall = m.ccall;
+  m._side08_save_flush = (...a) => (page.rt.crashed && watched.flush++, flush(...a));
+  m.ccall = (name, ...a) => (page.rt.crashed && name === 'side08_save_put' && watched.put++, ccall(name, ...a));
+  m._side08_step = () => {
+    m._side08_step = step;
+    m.HEAPU8.fill(0xde, m._side08_ram() + 0x5e08, m._side08_ram() + 0x5e0c);
+    throw new WebAssembly.RuntimeError('unreachable');
+  };
+  return watched;
+}
+
+for (const how of ['hidden', 'no hidden']) {
+  scenario(`a trap (${how} before the reset): only good steps' texts written; the closing cart's write kept aside; the restart reads the last good text`, async (check) => {
+    const store = pageSaves(new Map([[KEY, saveText([3, 4])]]));
+    const page = await savetest({ side08Saves: store.fns, setInterval }, 1);
+    await page.run(1.3); // a write at the start, the latest waits for its second
+    const good = page.coreText();
+    const watched = trapNextStep(page);
+    await page.run(0.1);
+    check(page.rt.crashed, `crashed: ${page.st.system_messages.at(-1)}`);
+    const n = store.puts.length;
+    if (how === 'hidden') {
+      page.hide();
+      check(store.puts.length === n + 1 && store.puts.at(-1).text === good, 'hidden: the text of the last good step written, not the scribbled bytes');
+      page.show();
+    } else await sleep(150); // saves.js looks at rt.crashed every 100 ms
+    page.context.Module.pico8Reset();
+    await page.run(0.1);
+    const aside = page.rt.saves.unwritten()[KEY];
+    check(watched.flush === 0 && watched.put === 0, 'no side08_save_flush or side08_save_put while crashed');
+    check(aside && aside.slice(16, 24) === 'dededede' && store.puts.every((p) => !p.text.includes('dededede')), `the closing cart's write (dget(2) bytes ${aside && aside.slice(16, 24)}) in unwritten(), never in the store`);
+    page.gpio[8] = 0;
+    await page.run(0.1);
+    check(page.coreText() === good && page.gpio[0] === 3 && page.gpio[1] === 4, `the restarted cart reads the last good text (dget(2) ${numberOf(page.coreText(), 2)})`);
+    page.gpio[8] = 1;
+    await page.run(1.5);
+    page.hide();
+    check(numberOf(store.kept.get(KEY), 2) > numberOf(good, 2), `then writes again from it (dget(2) ${numberOf(store.kept.get(KEY), 2)})`);
+  });
+}
+
+scenario('a late getAll answer during a trap: no call into the module; the restart reads it', async (check) => {
+  const store = pageSaves(new Map([[KEY, saveText([3, 4, 100])]]), { delay: 300, timeout: 100 });
+  const page = await savetest({ side08Saves: store.fns, setInterval }, 1);
+  await page.run(0.2);
+  const watched = trapNextStep(page);
+  await page.run(0.1);
+  await sleep(300); // the answer comes while crashed
+  check(page.rt.crashed && watched.flush === 0 && watched.put === 0, 'answered while crashed: no call into the module');
+  page.context.Module.pico8Reset();
+  await page.run(0.1);
+  page.gpio[8] = 1;
+  await page.run(1.2);
+  check(page.gpio[0] === 3 && page.gpio[1] === 4 && numberOf(store.kept.get(KEY), 2) > 100, `after the reset: 3, 4, writing from 100 (${numberOf(store.kept.get(KEY), 2)})`);
+});
+
 if (existsSync(WOODWORM)) {
   const WW = 'spratt_woodworm_1';
   const bytes = new Uint8Array(readFileSync(WOODWORM));

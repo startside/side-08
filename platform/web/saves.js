@@ -62,11 +62,17 @@
 //     a page across a frame, a put returning a promise) may not finish once the
 //     page is gone: what was written at the last visibilitychange is what is
 //     sure to be kept.
-//   - A step that trapped (side08Runtime.crashed): memory may be half written.
-//     Until a cart (re)starts, being hidden writes only what was waiting from
-//     the good steps before (no side08_save_flush, the outbox not read); the
-//     first (re)start after it puts what the closing cart wrote in unwritten(),
-//     not in the store.
+//   - A trap (side08Runtime.crashed: the module's memory may be half written,
+//     and runtime.js allows no call into it but the outbox): until a cart
+//     (re)starts, being hidden writes only what good steps left (the outbox is
+//     read, no side08_save_flush); a late getAll answer waits for the restart.
+//     The first (re)start after a trap puts what the closing cart wrote (from
+//     that memory) in unwritten(), not in the store, and gives the restarted
+//     cart the last good text of those keys instead (the core's store took the
+//     closing cart's). saves.js sees a trap through the hidden hook and by
+//     looking at rt.crashed every 100 ms: a restart within 100 ms of a trap,
+//     with no hidden between, is not seen (runtime.js clears crashed before the
+//     load hook).
 //
 // --- When the saves can't be read: no write that could lose a save ------------
 // The core reads a save on the spot, inside the cart's cartdata(): a save not
@@ -183,6 +189,7 @@
   let waitLate = false; // getAll timed out: nothing written until it answers (and maybe a cart (re)starts)
   let lateSaves = null; // its late answer, put again at the next (re)start, when writing starts
   let trapped = false; // a step trapped since the last (re)start
+  const lastGood = new Map(); // key -> its last text from a good step or the store
   const blocked = new Set(); // keys never written
   const pending = new Map(); // key -> text waiting for its second
   const unwritten = new Map(); // key -> text held back
@@ -358,6 +365,7 @@
         say(`saves: the save for "${key}" is not a save (512 hex digits); that key is not read or written`);
       } else {
         m.ccall('side08_save_put', null, ['string', 'string'], [key, text]);
+        lastGood.set(key, text);
       }
     }
   }
@@ -376,6 +384,7 @@
     }
     if (n) m._side08_save_clear();
     if (into && n) say('saves: after a failed step, what the closing cart wrote is kept aside (side08Runtime.saves.unwritten())');
+    for (const [key, text] of out) if (!into && key.ok) lastGood.set(key.s, text);
     for (const [key, text] of out) {
       if (!key.ok) {
         unwritten.set(key.s, text);
@@ -384,6 +393,7 @@
       } else if (into || holding(key.s)) unwritten.set(key.s, text);
       else pending.set(key.s, text);
     }
+    return out.map(([key]) => key);
   }
 
   function write(key, t) {
@@ -469,10 +479,8 @@
 
   function flushNow() {
     if (!active) return Promise.resolve(true);
-    if (!crashed()) {
-      m._side08_save_flush();
-      drain();
-    }
+    if (!crashed()) m._side08_save_flush(); // after a trap: only what good steps left
+    drain();
     writeAll(now());
     return settle();
   }
@@ -551,6 +559,8 @@
       m._side08_saves_ready();
       wasPaused = m._side08_is_paused();
       active = true;
+      // A trap followed by a restart with no hidden between: seen here.
+      if (typeof g.setInterval === 'function') g.setInterval(() => rt.crashed && (trapped = true), 100);
     }
   }
 
@@ -558,7 +568,13 @@
   function late(saves) {
     if (readOnly) return;
     drain(); // held: waitLate
-    const readOne = unwritten.size > 0 || crashed() || cartReadASave();
+    if (crashed()) {
+      // No call into the module now: the saves go in at the restart.
+      lateSaves = saves;
+      say('saves: the page\'s saves came late, after a failed step; they are read and written from the next reset');
+      return;
+    }
+    const readOne = unwritten.size > 0 || cartReadASave();
     putInCore(saves);
     if (!readOne) {
       waitLate = false;
@@ -588,8 +604,11 @@
   function load() {
     if (!active) return;
     if (trapped || crashed()) {
-      // The closing cart's write may carry memory a trap left half done.
-      drain(true);
+      // The closing cart's write may carry memory a trap left half done: kept
+      // aside, and the core's store given back the last good text (or none).
+      for (const key of drain(true)) {
+        if (key.ok) m.ccall('side08_save_put', null, ['string', 'string'], [key.s, lastGood.get(key.s) ?? '']);
+      }
       trapped = false;
     } else {
       drain(); // what the closing cart left, under the rules it ran with
