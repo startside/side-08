@@ -40,7 +40,9 @@ const tick = () => new Promise((r) => setImmediate(r));
 // A fresh AudioWorkletGlobalScope: registerProcessor, AudioWorkletProcessor
 // (its port from the node being made), sampleRate, currentFrame/currentTime.
 function workletScope(sampleRate) {
-  const scope = { console, sampleRate, currentFrame: 0, currentTime: 0, processors: {} };
+  // Date.now(): the audio thread's wall clock, the test's (wall, in ms)
+  const scope = { console, sampleRate, currentFrame: 0, currentTime: 0, processors: {}, wall: 0 };
+  scope.Date = { now: () => Math.floor(scope.wall) };
   vm.createContext(scope);
   vm.runInContext(
     `globalThis.AudioWorkletProcessor = class AudioWorkletProcessor { constructor() { this.port = globalThis.__port; } };
@@ -166,7 +168,7 @@ function makeAudio(opts) {
   // the context's frames advance only while it runs, in bursts.
   const out = [[new Float32Array(128)]];
   audio.samples = null; // set to an array to keep what was played
-  audio.renderTo = (audioSeconds) => {
+  audio.renderTo = (audioSeconds, wall) => {
     const ctx = audio.ctx;
     if (!ctx || audio.frozen) return;
     if (ctx.state !== 'running') {
@@ -176,7 +178,10 @@ function makeAudio(opts) {
     if (ctx.startAudioTime == null) ctx.startAudioTime = audioSeconds - ctx.frames / sampleRate;
     const target = Math.floor((audioSeconds - ctx.startAudioTime) * sampleRate);
     while (ctx.frames + burst <= target) {
-      if (audio.proc) audio.deliverToWorklet();
+      if (audio.proc) {
+        audio.deliverToWorklet();
+        audio.scope.wall = wall;
+      }
       for (let b = 0; b < burst; b += 128) {
         if (audio.proc) {
           audio.scope.currentFrame = ctx.frames;
@@ -186,10 +191,7 @@ function makeAudio(opts) {
         }
         ctx.frames += 128;
       }
-      if (audio.proc) {
-        audio.queue.push(audio.proc.count);
-        audio.deliverToMain();
-      }
+      if (audio.proc) audio.queue.push(audio.proc.count);
     }
   };
 
@@ -278,9 +280,16 @@ async function makePage(opts = {}) {
     get fetches() { return fetches; },
     audioTime: () => ((clock.t - t0) / 1000) * ratio,
     // `ms` of page time with no animation frame (a hidden page): the audio plays on
+    // The audio thread runs on its own: it renders as its clock passes, in
+    // steps of 2 ms of page time, whatever the main thread does; the main
+    // thread hears its reports when it is free, at the end.
     advance(ms) {
-      clock.t += ms;
-      if (audio) audio.renderTo(page.audioTime());
+      const end = clock.t + ms;
+      while (clock.t < end) {
+        clock.t = Math.min(end, clock.t + 2);
+        if (audio) audio.renderTo(page.audioTime(), clock.t);
+      }
+      if (audio && audio.proc) audio.deliverToMain();
     },
     // one animation frame, `ms` after the last: the audio plays up to it, then the frame runs
     frame(ms) {
@@ -774,6 +783,64 @@ scenario("offscreen (hidden 'offscreen'): idle as hidden; back in view, one refi
   s = page.stats;
   const q = page.audio.queue.slice(-300).map((n) => (n * 1000) / RATE);
   check(s.dry === 0 && Math.min(...q) >= 75, `then the queue ${Math.min(...q).toFixed(1)} to ${Math.max(...q).toFixed(1)} ms, dry ${s.dry}`);
+});
+
+// Telling a dry apart: the lead's Chrome had 44100 Hz, bursts of ~23 ms, a 100 ms target.
+const fmt = (e) => JSON.stringify(e, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toFixed(1)) : v));
+
+scenario('diagnosis: a main-thread stall (one 150 ms frame) empties a 100 ms queue; dryEvents says the page stalled', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 44100, burst: 1024 } });
+  await page.gesture();
+  page.run(5);
+  check(page.stats.dry === 0 && page.stats.dryEvents.length === 0, 'no dry before, no events');
+  page.frame(90); // 90 ms: covered
+  page.run(1);
+  check(page.stats.dry === 0, `one 90 ms frame: dry ${page.stats.dry}`);
+  page.frame(150);
+  page.run(1);
+  const s = page.stats;
+  const e = s.dryEvents[0];
+  console.log('      event: ' + fmt(e));
+  check(s.dry === 1 && s.dryEvents.length === 1, `dry ${s.dry}, ${s.dryEvents.length} event`);
+  check(e.maxFrameGapMs >= 149 && e.lastPostAgoMs >= e.targetMs - e.burstMs - 20 && e.worklet.runMs <= 30 && e.worklet.lateMax1sMs <= 5 && e.mode === 'output',
+    `the page stalled: frame gap ${e.maxFrameGapMs.toFixed(1)} ms, last post ${e.lastPostAgoMs.toFixed(1)} ms before, the audio thread on time (run ${e.worklet.runMs.toFixed(1)} ms, late ${e.worklet.lateMax1sMs} ms)`);
+  check(e.lastPostQueueMs >= 95, `our estimate at the last post was right: ${e.lastPostQueueMs.toFixed(1)} ms`);
+});
+
+scenario('diagnosis: a late audio callback (120 ms) catching up empties it; dryEvents says the audio thread; the burst learned, a second one is covered', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 44100, burst: 1024 } });
+  await page.gesture();
+  page.run(5);
+  const hiccup = () => {
+    page.audio.frozen = true;
+    page.run(0.12); // the frames go on; the audio thread renders nothing
+    page.audio.frozen = false; // then renders the 120 ms at once
+  };
+  hiccup();
+  page.run(1);
+  let s = page.stats;
+  const e = s.dryEvents[0];
+  console.log('      event: ' + fmt(e));
+  check(s.dry === 1 && e && e.maxFrameGapMs < 20 && e.worklet.runMs >= 90 && e.worklet.lateMax1sMs >= 90,
+    `dry ${s.dry}: frames on time (gap ${e && e.maxFrameGapMs.toFixed(1)} ms), the audio thread late ${e && e.worklet.lateMax1sMs} ms and rendering a run of ${e && e.worklet.runMs.toFixed(1)} ms`);
+  check(s.burstMs >= 100, `burst learned from the clock's jump: ${s.burstMs.toFixed(1)} ms, target ${s.targetMs.toFixed(1)} ms`);
+  page.run(3);
+  hiccup();
+  page.run(1);
+  s = page.stats;
+  check(s.dry === 1, `the same hiccup 4 s later: dry ${s.dry} (target then ${s.targetMs.toFixed(1)} ms)`);
+});
+
+scenario('diagnosis: dryEvents keeps the last 8', async (check) => {
+  const page = await makePage({ audio: { sampleRate: 44100, burst: 1024 } });
+  await page.gesture();
+  page.run(2);
+  for (let i = 0; i < 10; i++) {
+    page.frame(400); // a stall the target can't cover, each time
+    page.run(0.5);
+  }
+  const s = page.stats;
+  check(s.dry === 10 && s.dryEvents.length === 8 && s.dryEvents.every((e) => e.maxFrameGapMs >= 399), `dry ${s.dry}, ${s.dryEvents.length} events kept, each with its 400 ms frame gap`);
 });
 
 scenario('a crashed step, then load(): the first step pulls one step\'s worth, not the time stopped', async (check) => {
