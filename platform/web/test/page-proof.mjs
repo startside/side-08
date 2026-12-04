@@ -462,7 +462,7 @@ scenario('error and shutdown: the start screen, pico8_state.system_messages', as
 
 // frame.html's host script, run with ?search and a fetch that serves dist/ (and
 // the test carts): the srcdoc it writes, and what it fetched.
-async function frameSrcdoc(search) {
+async function frameSrcdoc(search, extra = {}) {
   const html = readFileSync(path.join(web, 'frame.html'), 'utf8');
   const hostJs = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
   const els = {};
@@ -475,6 +475,7 @@ async function frameSrcdoc(search) {
     addEventListener() {},
     fetch: async (url) => {
       served.push(url);
+      if (extra[url] != null) return new Response(extra[url]);
       const file = url.startsWith('test/') ? path.join(root, 'test/carts', url.slice(5)) : path.join(web, url === 'runtime.js' ? 'runtime.js' : 'dist/' + url);
       return new Response(readFileSync(file));
     },
@@ -533,6 +534,27 @@ scenario('frame.html ?held=1: nothing runs in the frame until the host sends beg
   send('resume');
   page.run(1);
   check(Math.abs(page.rt.steps - 120) <= 1, `resume: ${page.rt.steps} steps`);
+});
+
+scenario('frame.html ?held=1&cartjs=: an export script whose _cartdat is longer than 32,768 bytes plays when begun', async (check) => {
+  const rom = Array.from(cart('seedtest.rom'));
+  const js = `var _cartname = ['seedtest.p8'];\nvar _cartdat = [${[...rom, ...Array(5000).fill(7)].join(',')}];\n`;
+  const { srcdoc } = await frameSrcdoc('?cartjs=export.js&held=1', { 'export.js': js });
+  const inner = [...srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1].replace(/<\\\/script/g, '</script'));
+  const page = makePage({ scripts: inner });
+  page.fire('win:', 'message', { source: page.context.parent, data: { side08: 'begin' } });
+  for (let i = 0; i < 500 && !page.posted.some((p) => p.side08Saves === 'getAll'); i++) await later();
+  const ask = page.posted.find((p) => p.side08Saves === 'getAll');
+  page.fire('win:', 'message', { source: page.context.parent, data: { side08Saves: 'all', id: ask && ask.id, saves: {} } });
+  await page.rt.ready;
+  page.run(1);
+  const st = page.context.pico8_state;
+  check(st.system_messages.length === 0 && st.side08_start_screen === 0 && Math.abs(page.rt.steps - 60) <= 1 && !!page.canvas.pixels && page.colours() >= 5, `the ROM (its first 32,768 bytes) runs: ${page.rt.steps} steps, ${page.canvas.pixels ? page.colours() : 0} colours, said ${JSON.stringify(st.system_messages)}`);
+  page.intervals.forEach((fn) => fn());
+  check(page.posted.at(-1)?.side08State?.begun === true, 'the bridge says begun');
+  page.fire('win:', 'message', { source: page.context.parent, data: { side08: 'begin' } }); // already begun: a load()
+  await later();
+  check(st.system_messages.length === 0 && Math.abs(page.m._side08_frame_count()) <= 2, `begin again: the cart loaded again (frame ${page.m._side08_frame_count()})`);
 });
 
 scenario('shell.html and frame.html: ?cartjs= / ?cart= take relative paths on the server only', async (check) => {
@@ -1117,6 +1139,10 @@ scenario("held: side08Start 'held' makes nothing, calls no hook, asks no frame u
   check(calls.length === 0, `no hook called (${calls.join()})`);
   check(page.raf.asked === 0 && Object.keys(page.listeners).length === 0, `no frame asked (${page.raf.asked}), no listener (${Object.keys(page.listeners).join()})`);
   check(!ready, 'ready pending');
+  page.context.Module.pico8ToggleSound(); // a mute button on the cover: a page action
+  page.context.Module.pico8ToggleSound();
+  check(calls.join() === 'sound,sound' && page.context.pico8_state.sound_volume === 256, `held: pico8ToggleSound() calls the sound hooks, and only them (${calls.join()})`);
+  calls.length = 0;
   check(typeof page.context.Module.pico8Reset === 'function' && typeof page.context.pico8_state === 'object' && Array.isArray(page.context.pico8_buttons), 'the page API and the globals are there');
   page.context.Module.pico8Reset(); // harmless while held
   page.context.Module.pico8SetPaused(1);
@@ -1159,13 +1185,18 @@ scenario('suspend(): no frame asked, no step, no draw, the cart untouched; resum
   const gpio = page.context.pico8_gpio;
   show(page.canvas, true);
   page.run(0.5);
-  page.key('keydown', 'KeyZ', 'z'); // held through the suspend
+  page.key('keydown', 'KeyZ', 'z'); // held through the suspend: no keyup ever comes
   page.run(0.2);
-  const held = gpio[0x0f];
+  const held = gpio[0x0f]; // inputtest: updates where btn(4) (O) was held
+  check(held >= 5, `Z held: btn(4) seen held in ${held} updates`);
+  const given = [];
+  const realSet = page.m._side08_set_buttons;
+  page.m._side08_set_buttons = (b) => (given.push(b), realSet(b));
   const before = { steps: page.rt.steps, puts: page.canvas.puts, frame: page.m._side08_frame_count(), hash: page.frameHash(), asked: page.raf.asked };
   page.rt.suspend();
   page.rt.suspend();
   check(st.side08_suspended === 1 && count('suspend') === 1, `side08_suspended 1, the suspend hook once for two calls (${count('suspend')})`);
+  check(given.join() === '0', `suspend() gives the cart its buttons released: side08_set_buttons(${given.join()})`);
   check(page.pending() === 0, 'the frame asked for is cancelled');
   page.run(2);
   page.document.hidden = true;
@@ -1190,11 +1221,14 @@ scenario('suspend(): no frame asked, no step, no draw, the cart untouched; resum
   check(infos.length === 1 && infos[0].dropped >= 32900, `the first frame back: ${infos.length} step, dropped ${infos[0]?.dropped.toFixed(0)} ms (no burst)`);
   page.run(1);
   check(Math.abs(infos.length - 61) <= 1, `then 60 a second (${infos.length - 1})`);
-  check(gpio[0x0f] === held && gpio[1] === 0, `Z released by the suspend (held ${held} updates, still ${gpio[0x0f]}); X while suspended never reached the cart`);
+  const updates = gpio[2];
+  page.run(1);
+  check(gpio[2] - updates >= 29 && gpio[0x0f] === held, `after resume, with Z never let go: btn(4) held in none of ${gpio[2] - updates} more updates (count still ${gpio[0x0f]})`);
+  check(gpio[1] === 0, 'X pressed while suspended never reached the cart');
   check(calls.filter((c) => c === 'suspend' || c === 'resume').join() === 'suspend,resume', 'hooks: suspend, then resume');
 });
 
-scenario('suspend() before the first step: the first step waits for resume(); held: no hook until begun', async (check) => {
+scenario('suspend() before the first step: the first step waits for resume(); held: the suspend hook when begun', async (check) => {
   // auto: suspended at once, while the module is being made
   const a = countingHooks();
   const page = makePage({ hooks: a.hooks, module: { side08Cart: cart('seedtest.p8') } });
@@ -1216,7 +1250,7 @@ scenario('suspend() before the first step: the first step waits for resume(); he
   check(p2.rt.steps === 0 && p2.raf.asked === 0, 'begun while suspended: no frame, no step');
   p2.rt.resume();
   p2.run(1);
-  check(Math.abs(p2.rt.steps - 60) <= 1 && h.count('resume') === 0, `resume(): ${p2.rt.steps} steps; no resume hook (no suspend hook came before it)`);
+  check(h.calls.filter((c) => c === 'suspend' || c === 'resume').join() === 'suspend,resume' && Math.abs(p2.rt.steps - 60) <= 1, `begin() while suspended calls the suspend hook, resume() the resume hook (${h.calls.filter((c) => c === 'suspend' || c === 'resume').join()}); ${p2.rt.steps} steps`);
 });
 
 scenario('newest wins: two overlapping load()s, only the newer loads; the older resolves false', async (check) => {
@@ -1323,6 +1357,82 @@ scenario('Tab is never taken: not typed into a devkit cart, default not prevente
   const up = page.key('keydown', 'ArrowUp', 'ArrowUp');
   page.run(0.1);
   check(a.defaultPrevented && up.defaultPrevented && gpio[0x0e] === 1 && gpio[0x10] === 97, `a typed and taken, arrows taken (count ${gpio[0x0e]}, ord ${gpio[0x10]})`);
+});
+
+scenario('the first cart overtaken: a fetch that never ends does not hold up the start', async (check) => {
+  for (const mode of ['held', 'auto']) {
+    const f = heldFetch(); // never released
+    const c = countingHooks();
+    const page = makePage({ module: mode === 'held' ? { side08Start: 'held' } : { side08Cart: 'slow.p8' }, hooks: c.hooks, globals: { fetch: f.fetch } });
+    let ready = false;
+    const r = mode === 'held' ? page.rt.begin('slow.p8') : page.rt.ready;
+    r.then(() => (ready = true));
+    for (let i = 0; i < 100 && !f.asked.length; i++) await later();
+    check((await page.rt.load(cart('seedtest.p8'))) === true, `${mode}: load() during the first cart's fetch: true`);
+    for (let i = 0; i < 25 && !ready; i++) await later();
+    check(ready && c.count('beforeFirstStep') === 1, `${mode}: ready resolved, beforeFirstStep called, the fetch still pending`);
+    page.run(1);
+    check(Math.abs(page.rt.steps - 60) <= 1 && page.context.pico8_state.system_messages.length === 0, `${mode}: ${page.rt.steps} steps in 1 s; nothing said`);
+  }
+});
+
+scenario('a module that cannot be made: no unhandled rejection for a page that never reads ready', async (check) => {
+  const seen = [];
+  const onUnhandled = (e) => seen.push(String(e && e.message));
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await quiet(async () => {
+      const auto = makePage({ globals: { createSide08: () => { throw new Error('no wasm here'); } }, module: { side08Cart: cart('seedtest.p8') } });
+      const held = makePage({ globals: { createSide08: async () => { throw new Error('compile failed'); } }, module: { side08Start: 'held' } });
+      held.rt.begin(cart('seedtest.p8')); // its promise not read either
+      await new Promise((r) => setTimeout(r, 100));
+      check(auto.context.pico8_state.system_messages.length === 1 && held.context.pico8_state.system_messages.length === 1, 'both said in system_messages');
+      check(seen.length === 0, `no unhandled rejection (${seen.join(' | ')})`);
+      const r = await settle(auto.rt.ready);
+      check(r.e && /no wasm here/.test(r.e.message), 'a page that reads ready still sees the rejection');
+    });
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+scenario('suspend() inside a frame (from an afterStep hook) stops that frame: no more step, no draw', async (check) => {
+  let suspendNext = false;
+  let after = 0;
+  const page = await startPage({
+    cart: cart('seedtest.p8'),
+    hooks: { afterStep: [(rt) => { after++; if (suspendNext) { suspendNext = false; rt.suspend(); } }] },
+  });
+  page.run(0.5);
+  const steps = page.rt.steps;
+  const puts = page.canvas.puts;
+  after = 0;
+  suspendNext = true;
+  page.frame(5 * (1000 / 60)); // a frame owing 5 steps
+  check(after === 1 && page.rt.steps === steps + 1, `one step, then suspended: ${after} afterStep, ${page.rt.steps - steps} steps`);
+  check(page.canvas.puts === puts && page.pending() === 0, `no draw (${page.canvas.puts - puts}), no frame asked`);
+  page.rt.resume();
+  page.run(0.5);
+  check(page.canvas.puts > puts && Math.abs(page.rt.steps - steps - 31) <= 1, `resume(): drawn again, ${page.rt.steps - steps} steps`);
+});
+
+scenario('small cases: load(src, null), no base64 decoder, an aborted signal with a failed module', async (check) => {
+  const page = await startPage({ cart: cart('seedtest.p8') });
+  check((await page.rt.load(cart('inputtest.p8'), null)) === true, 'load(src, null): true');
+  const bare = makePage({ globals: { atob: undefined } });
+  vm.runInContext('delete Uint8Array.fromBase64', bare.context);
+  await bare.rt.ready;
+  const r = await settle(bare.rt.load({ base64: b64(cart('seedtest.p8')) }));
+  check(r.e && /no base64 decoder/.test(r.e.message), `no Uint8Array.fromBase64, no atob: ${r.e && r.e.message}`);
+  await quiet(async () => {
+    const broken = makePage({ globals: { createSide08: () => { throw new Error('no wasm here'); } } });
+    const c = new AbortController();
+    c.abort();
+    const a = await settle(broken.rt.load(cart('seedtest.p8'), { signal: c.signal }));
+    check(a.e && a.e.name === 'AbortError', `an aborted signal, the module failed: the AbortError first (${a.e && a.e.name})`);
+    const b = await settle(broken.rt.begin(cart('seedtest.p8')));
+    check(b.e && /no wasm here/.test(b.e.message), 'no retry after a failed module: begin() is a load(), rejected with the module\'s error');
+  });
 });
 
 scenario('ready rejects when the module cannot be made: no factory, a factory that throws or rejects, init failing', async (check) => {

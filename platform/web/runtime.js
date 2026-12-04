@@ -16,8 +16,11 @@
 //                         window.side08Runtime and the page API, and nothing
 //                         else: no module made (side08.js's factory is not
 //                         called, no wasm compiled or run), no listener, no
-//                         animation frame, no hook called, until
-//                         side08Runtime.begin(cart). Module.side08Cart and
+//                         animation frame, and the runtime calls no hook on
+//                         its own, until side08Runtime.begin(cart). (A page
+//                         action still calls its hooks: pico8ToggleSound()
+//                         calls the sound hooks while held, so a mute button
+//                         on a cover works.) Module.side08Cart and
 //                         _cartdat are ignored when held: the cart comes with
 //                         begin().
 //
@@ -40,9 +43,11 @@
 // pico8_state.system_messages and the runtime runs without a cart, ready for
 // load(). The core keeps the bytes for reset.
 // The newest cart asked for wins: the first cart, begin() and every load()
-// take a number when called; one that a newer call overtook before its bytes
-// loaded loads nothing (load() resolves false; a first cart overtaken is not
-// said).
+// take a number when called (a load() whose signal is already aborted too:
+// it still gives up the older ones pending); one that a newer call overtook
+// before its bytes loaded loads nothing (load() resolves false; a first cart
+// overtaken is not said, and the start goes on at once without waiting for
+// its fetch, which is aborted where AbortController exists).
 //
 // --- What the page sets (page -> runtime), all optional -----------------------
 //   Module.canvas         where the frame is drawn: 128x128, scaled by the page's
@@ -122,7 +127,8 @@
 //   side08Runtime.resume(): the loop again; the time away is dropped, not
 //   caught up, as after a hidden page (the next step's info.dropped). Both are
 //   idempotent. Suspended before the first step (or while held), the first
-//   step waits for resume(). load(), pico8Reset() and pico8SetPaused() work
+//   step waits for resume(). A suspend() from inside a frame (a hook,
+//   Module.print) stops that frame too: no further step, no draw. load(), pico8Reset() and pico8SetPaused() work
 //   while suspended; their frame is drawn after resume().
 //
 // --- Hooks (for audio.js, saves.js: they add their own file, no edit here) ----
@@ -176,19 +182,18 @@
 //                            false otherwise, and always for 'cart'.
 //     suspend(rt)            side08Runtime.suspend() stopped the loop (once per
 //                            change: a second suspend() calls nothing), after
-//                            the held buttons were released. Called from
-//                            begin() on (from the start when not held): it can
-//                            come before the first step, the module still
-//                            being made (rt.module null) or the first cart
-//                            loading. Not called while held: a suspend()
-//                            before begin() calls no hook. Called while
-//                            rt.crashed too. (audio.js: suspend the
-//                            AudioContext; saves.js: write every key waiting,
-//                            as for hidden.)
+//                            the held buttons were released. It can come
+//                            before the first step, the module still being
+//                            made (rt.module null) or the first cart loading.
+//                            A suspend() made while held calls it when begin()
+//                            starts making the module (still suspended then),
+//                            not before. Called while rt.crashed too.
+//                            (audio.js: suspend the AudioContext; saves.js:
+//                            write every key waiting, as for hidden.)
 //     resume(rt)             side08Runtime.resume(), before the loop asks for
-//                            its next frame; only after a suspend hook call
-//                            (the two come in pairs: a suspend() made while
-//                            held is resumed without either). (audio.js:
+//                            its next frame; only after a suspend hook call:
+//                            the two come in pairs (a suspend() and resume()
+//                            both made while held call neither). (audio.js:
 //                            resume the AudioContext.)
 //   Except beforeFirstStep, hooks pushed later are called too (the arrays are
 //   read at each call). A hook that throws is reported on the console; the
@@ -214,8 +219,10 @@
 //               said, not rejected); rejects with the error when the module
 //               can't be made (no side08.js factory, the factory throws or
 //               rejects: the wasm doesn't compile or instantiate;
-//               side08_init() fails), said in system_messages too. Held:
-//               pending until begin().
+//               side08_init() fails), said in system_messages too (a page
+//               that never reads ready gets no unhandled rejection). There
+//               is no retry: after that, begin() and load() reject with the
+//               same error. Held: pending until begin().
 //     begin(cart)  held: makes the module, loads the cart, calls the
 //               beforeFirstStep hooks, starts the loop; returns ready. Once
 //               begun (and always when not held), begin(cart) is load(cart)
@@ -225,10 +232,13 @@
 //               overtook it before its bytes loaded (the running cart goes
 //               on); rejects when the URL can't be read or the base64 is not
 //               base64, when the module can't be made, and, held, before
-//               begin() (the error says to call begin()). signal, an
-//               AbortSignal: aborted before the bytes load, load() rejects
-//               with an AbortError and loads nothing; aborted after, nothing
-//               happens.
+//               begin() (the error says to call begin()). The second argument
+//               is optional (null or { signal }). signal, an AbortSignal:
+//               aborted before the bytes load, load() rejects with an
+//               AbortError and loads nothing; aborted after, nothing happens.
+//               Already aborted when called: the AbortError comes first, even
+//               when the module failed. Bytes are taken whole (the 32,768-
+//               byte cut is _cartdat's only: a .p8.png is longer).
 //     suspend(), resume()  see the loop above.
 //     steps     side08_step() calls that stepped, since the start.
 //     state     = pico8_state.
@@ -355,8 +365,10 @@
 
   // { base64: '...' }: the file's bytes as base64 text (not a data: URL).
   function fromBase64(text) {
+    const native = typeof Uint8Array.fromBase64 === 'function';
+    if (!native && typeof g.atob !== 'function') throw new Error('side08: no base64 decoder here (no Uint8Array.fromBase64, no atob)');
     try {
-      if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(text);
+      if (native) return Uint8Array.fromBase64(text);
       const bin = g.atob(text);
       const b = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
@@ -416,13 +428,15 @@
   // Loads and starts a cart (URL, bytes or { base64 }): true when it loaded,
   // false when the bytes are not a cart or a newer cart was asked for since
   // (the running cart goes on).
-  async function load(src, { signal } = {}) {
+  async function load(src, opts) {
+    const signal = opts && opts.signal;
     if (!moduleReady) throw new Error('side08: held: call side08Runtime.begin(cart) first');
-    const n = ++latest;
+    const n = takeNumber();
     const check = () => {
       if (signal && signal.aborted) throw abortError();
       return n === latest;
     };
+    check(); // already aborted: an AbortError, before the module's own error
     await moduleReady;
     if (!check()) return false;
     let bytes;
@@ -446,6 +460,14 @@
       return b.length > ROM_SIZE ? b.subarray(0, ROM_SIZE) : b;
     }
     return null;
+  }
+
+  // A newer cart asked for: the first cart's pending fetch is given up.
+  let overtake = null;
+  function takeNumber() {
+    const n = ++latest;
+    if (overtake) overtake();
+    return n;
   }
 
   // --- state ---
@@ -625,7 +647,7 @@
       acc = cap;
     }
     let n = 0;
-    while (!crashed && acc >= STEP_MS - STEP_SLACK_MS && n < MAX_STEPS_PER_FRAME) {
+    while (!crashed && !suspended && acc >= STEP_MS - STEP_SLACK_MS && n < MAX_STEPS_PER_FRAME) {
       acc -= STEP_MS;
       n++;
       const info = { time: now - acc, dropped };
@@ -636,7 +658,7 @@
         crash(e, 'step');
       }
     }
-    if (dirty && cartLoaded && !crashed) {
+    if (dirty && cartLoaded && !crashed && !suspended) {
       dirty = false;
       try {
         draw();
@@ -930,8 +952,17 @@
     }
     try {
       const src = cart();
-      if (src != null) {
-        const bytes = n === latest ? await cartBytes(src) : null;
+      if (src != null && n === latest) {
+        // A newer load() gives this one up at once: its fetch is aborted where
+        // AbortController exists, and the start goes on without waiting for it.
+        const ac = typeof g.AbortController === 'function' ? new g.AbortController() : null;
+        const overtaken = new Promise((r) => (overtake = () => (ac && ac.abort(), r(null))));
+        let bytes;
+        try {
+          bytes = await Promise.race([cartBytes(src, ac ? ac.signal : undefined), overtaken]);
+        } finally {
+          overtake = null;
+        }
         if (bytes && n === latest && !loadBytes(bytes)) throw new Error('side08: the first cart is not a cart');
       }
     } catch (e) {
@@ -962,9 +993,13 @@
 
   // Makes the module and starts the loop with the first cart.
   function boot(cart) {
-    const n = ++latest;
+    const n = takeNumber();
     moduleReady = makeModule();
     moduleReady.catch(() => {}); // said by start()
+    if (suspended && !suspendHooked) {
+      suspendHooked = true; // suspend() came while held: the hooks hear it now
+      callHooks('suspend');
+    }
     return start(cart, n);
   }
 
@@ -983,4 +1018,8 @@
   } else {
     rt.ready = boot(firstCart);
   }
+  // A page that never reads ready (an official export's) gets no "Uncaught (in
+  // promise)": the failure is said in system_messages. A page that reads it
+  // still sees the rejection. begin() returns this same promise.
+  rt.ready.catch(() => {});
 })();
