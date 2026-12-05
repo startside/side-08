@@ -32,7 +32,8 @@ then the plan ([`plans/wasm-runtime.md`](plans/wasm-runtime.md)). The widget tea
   - Tab and Escape are never taken;
   - `ready` rejects when the player can't start;
   - the saves' storage rule.
-- **Nothing is pushed.** side-08 has no remote of its own; its only remote is `upstream` (fake-08, no push).
+- **`origin` is https://github.com/startside/side-08** (public, a GitHub fork of fake-08), `main` its default
+  branch, first pushed December 5, 2026. `upstream` is fake-08, no push. Pushing still needs the user's yes.
 
 ## The proofs, and how to run them
 

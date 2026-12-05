@@ -7,8 +7,8 @@ what is left.
 
 ## Where it is
 
-- **side-08:** this repository, `main`. Today it is on this Mac only (`~/Dev/side-08`), with no remote of its own
-  (`upstream` is fake-08, push disabled).
+- **side-08:** https://github.com/startside/side-08, branch `main` (public, a fork of fake-08). It is pushed when
+  François says so, so it can be behind `~/Dev/side-08`.
 - **z8lua:** the submodule `libs/z8lua` comes from the fork https://github.com/startside/z8lua, branch
   `side-08-next`. It is jtothebell's latest z8lua (`z8lua-3ds-switch`, July 19, 2026, newer than the one fake-08
   ships) with two fixes of ours: only `_ENV` falls back to the PICO-8 API (Dank Tomb), and a one-line `if`'s `else`
@@ -198,8 +198,8 @@ In Chrome, in `frame.html` (opaque origin, no storage):
   `gamepad` allowed, side-08 reads the pad itself: the page must not also forward it as keys (above).
 - **Other browsers.** Only Chrome was tried. Firefox and Safari remain, especially the Blob URL worklet in an
   opaque origin, starting sound from a gesture inside a frame, and from the `begin` hook.
-- **Getting the code.** side-08 is on one Mac, with no remote of its own: how you get it (a repository, or the
-  built files in `public/vendor/side08/`) is still to decide.
+- **Getting the code.** The source is at https://github.com/startside/side-08. Whether the widget takes it from
+  there or as built files in `public/vendor/side08/` is still to decide.
 - **The catalogue.** `catalogue/` doesn't exist yet: a person must confirm each cart's licence, or quote its
   author's words, before it ships.
   - Woodworm: which Creative Commons licence is still to confirm.
