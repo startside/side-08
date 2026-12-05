@@ -49,10 +49,14 @@ COMMON := -O2 -std=c++17 -fno-rtti -Wno-deprecated -ffp-contract=off -MMD -MP $(
 
 # -fsigned-char: char is signed in wasm, unsigned on arm64; natively as in wasm.
 NATIVE_FLAGS := $(COMMON) -fexceptions -fsigned-char
-WASM_FLAGS   := $(COMMON) -fwasm-exceptions
+# Standardized wasm exceptions (both compile and link): try_table, not the
+# deprecated legacy try. Needs Chrome 137, Firefox 131, Safari 18.4, Node 24.15
+# or later (Emscripten's tools/feature_matrix.py).
+WASM_EH      := -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0
+WASM_FLAGS   := $(COMMON) $(WASM_EH)
 
 # The C API is exported by EMSCRIPTEN_KEEPALIVE (api.h), nothing listed here.
-WASM_LDFLAGS := -fwasm-exceptions -O2 \
+WASM_LDFLAGS := $(WASM_EH) -O2 \
     -sMODULARIZE=1 -sEXPORT_NAME=createSide08 \
     -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB \
     -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8,ccall,cwrap
@@ -74,11 +78,12 @@ single: $(DIST)/side08.single.js
 node: $(DIST)/side08.node.js
 native: $(DIST)/side08-native
 
-$(BUILD)/native/%.o: $(ROOT)/%
+# Every object also depends on this Makefile: a flag changed here rebuilds them all.
+$(BUILD)/native/%.o: $(ROOT)/% $(WEB)/Makefile
 	@mkdir -p $(dir $@)
 	$(NATIVE_CXX) $(NATIVE_FLAGS) -x c++ -c $< -o $@
 
-$(BUILD)/wasm/%.o: $(ROOT)/%
+$(BUILD)/wasm/%.o: $(ROOT)/% $(WEB)/Makefile
 	@mkdir -p $(dir $@)
 	$(EMCXX) $(WASM_FLAGS) -x c++ -c $< -o $@
 
