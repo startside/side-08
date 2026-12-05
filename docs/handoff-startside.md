@@ -150,6 +150,24 @@ FULLSCREEN (as in the app), CONTROLS and BACK.
   UFO Swamp Odyssey, X-Zero, Terra and others). Most only check that the cart starts and runs; none is in the
   catalogue (their licences are a person's to confirm).
 
+## Your second feedback: the controller (December 5, 2026)
+
+You asked side-08 to pair the face buttons as your console widgets do (A with X, B with Y). It stays as it is:
+side-08's pairing is the official web player's, read in an author's own PICO-8 export. On a standard pad, buttons 0
+and 3 (bottom, top) give O, and 1 and 2 (right, left) give X. On a SNES-style pad: B and X give O, A and Y give X.
+Checked on François's pad with a cart that counts presses: one press of each gave `o 2 x 2`. Your own note found why
+X seemed dead: your page also sends each face button to the focused frame as Enter, and Enter opens the pause menu.
+A frame that runs side-08 with `allow="gamepad"` reads the pad itself, so it must not also get those keys.
+
+**What changed in side-08 (`db260e9`, `runtime.js` only):** the pad is now read as the official player reads it.
+- **Select** (button 8) opens the menu, like Start (9).
+- A stick counts past 0.3 (was 0.5). A standard button counts when it is pressed or its value is past 0.5.
+- A pad without the standard mapping (`mapping !== 'standard'`): only the stick moves; buttons 0-3 give O, X, X, O,
+  and 6-8 open the menu. Its d-pad buttons and Start are no longer read, as in the official player.
+- Only the first connected pad is read, as player 0. The official player gives players 2 to 8 a pad each.
+- A real pad was tried for the face buttons only. Select and the thresholds are proved with simulated pads in
+  `platform/web/test/page-proof.mjs`.
+
 ## What was proved
 
 The proofs are commands on `main`:
@@ -175,8 +193,9 @@ In Chrome, in `frame.html` (opaque origin, no storage):
 
 - **The widget itself.** Its name and description must say which player each PICO-8 widget uses. Start from
   Startside's `main` (WIDGET-142's widget, merged).
-- **Gamepads and full screen in the frame.** Untested. A frame may need its page's leave for these (the iframe's
-  `allow` attribute, e.g. `gamepad; fullscreen`); `frame.html` sets none.
+- **Gamepads and full screen in the frame.** A pad was tried on `shell.html`, not in a frame. A frame needs its
+  page's leave for these (the iframe's `allow` attribute, e.g. `gamepad; fullscreen`); `frame.html` sets none. With
+  `gamepad` allowed, side-08 reads the pad itself: the page must not also forward it as keys (above).
 - **Other browsers.** Only Chrome was tried. Firefox and Safari remain, especially the Blob URL worklet in an
   opaque origin, starting sound from a gesture inside a frame, and from the `begin` hook.
 - **Getting the code.** side-08 is on one Mac, with no remote of its own: how you get it (a repository, or the
