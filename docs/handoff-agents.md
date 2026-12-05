@@ -1,4 +1,4 @@
-# Handoff for side-08's own agents (December 4, 2026)
+# Handoff for side-08's own agents (December 5, 2026)
 
 For the next lead and the agents it briefs. Read [`AGENTS.md`](../AGENTS.md) first (roles, how work lands, the rules),
 then the plan ([`plans/wasm-runtime.md`](plans/wasm-runtime.md)). The widget team's handoff is a different document:
@@ -8,7 +8,12 @@ then the plan ([`plans/wasm-runtime.md`](plans/wasm-runtime.md)). The widget tea
 
 - **The core** (fake-08's, in `source/`) runs PICO-8 carts in WebAssembly. Since fake-08:
   - `menuitem()` takes PICO-8's button mask in the index's high byte;
-  - the start screen says side-08 ("based on fake-08").
+  - the start screen says side-08 ("based on fake-08");
+  - the pause menu is PICO-8 0.2.x's, matched pixel for pixel to Moss Moss's web export: OPTIONS (SOUND, VOLUME,
+    FULLSCREEN, CONTROLS, BACK), and QUIT and FULLSCREEN when the page opts in (`Module.side08Quit`,
+    `Module.side08Fullscreen`, hooks `quit` and `fullscreen`). The core API is in `platform/web/api.h`
+    (`side08_set_host_quit`, `side08_set_sound`, `side08_set_volume`, `side08_menu_events`, ...); the test cart is
+    `test/carts/pausemenu.p8`, the tests `test/pausemenutests.cpp`.
 - **z8lua** (`libs/z8lua`) is our fork `startside/z8lua`, branch `side-08-next`: jtothebell's latest
   `z8lua-3ds-switch` (3f345520, July 19, 2026) plus two fixes of ours:
   - only a variable named `_ENV` falls back to the PICO-8 sandbox, and `ra` is re-read after `luaV_gettable` (this is
@@ -31,7 +36,7 @@ then the plan ([`plans/wasm-runtime.md`](plans/wasm-runtime.md)). The widget tea
 
 ## The proofs, and how to run them
 
-- `make tests`: native doctest, 1,250 assertions.
+- `make tests`: native doctest.
 - `make -C platform/web page-proof audio-proof saves-proof proof`. `page-proof` and `saves-proof` build `page`
   first, so they never test a stale `dist/`. Woodworm comes from `$WOODWORM`, by default
   `~/Dev/side-08-carts/woodworm.p8.png`, and a missing cart is said plainly.
@@ -60,25 +65,33 @@ cart came from and what its licence evidence is.
 
 ## Open work, in the order the lead would take it
 
-1. **Sound in the frame when ▶ is outside it: optional now.** Startside's ▶ is inside its own frame and calls
+1. **The new pause menu in a real browser.** Every proof is headless. In Chrome, with `frame.html`: QUIT (the game
+   stops, its own screen stays behind ▶), FULLSCREEN with a key and with a click, SOUND and VOLUME against the page's
+   sound button. A gamepad's FULLSCREEN can't enter full screen (no user activation): known, said in the widget
+   handoff. Then ask the user to check what was guessed against the PICO-8 app (Moss Moss or Prism Planet in
+   `~/Downloads`): the held key's colour on CONTROLS, BACK selecting OPTIONS, the menu reopening on CONTINUE, the
+   darkening of colours the references don't show.
+2. **Sound in the frame when ▶ is outside it: optional now.** Startside's ▶ is inside its own frame and calls
    `begin()` within the click, and its frames carry `allow="autoplay"`; the widget team saw the sound run in Chrome
    (December 4, 2026). `frame.html`'s ▶ is in the host page, and only a postMessage (no user activation) reaches the
    frame, so its sound may wait for a click inside. Worth checking only to make `frame.html` right for other hosts:
    report the frame's sound state in `side08State`, and try `allow="autoplay"`.
-2. **Firefox and Safari.** The same checks as in the widget handoff's "Browser checks". Only Chrome can be driven
+3. **Firefox and Safari.** The same checks as in the widget handoff's "Browser checks". Only Chrome can be driven
    here; ask the user for the others.
-3. **Getting the code to the widget team.** That needs a remote and the user's yes to push.
-4. **Reference pictures for the 13 new carts** from their itch.io exports, then `tools/report.mjs`. Also:
+4. **Getting the code to the widget team.** That needs a remote and the user's yes to push.
+5. **Reference pictures for the 13 new carts** from their itch.io exports, then `tools/report.mjs`. Also:
    - Prism Planet's yellow ball is in another place from the title on, not yet explained;
    - Dank Tomb's walk is kept (`tools/scripts/dank_tomb.txt`) but not compared.
-5. **z8lua:**
+6. **z8lua:**
    - `if(a) x=1 elseif b then if(c) y=1` NEWLINE `z=2` still swallows `z=2`, as the ELSE did. It's the same fix
      for the elseif body when the outer IF is short; PICO-8's own behaviour there is unchecked.
    - Tests worth adding: two statements in a short else, a nested short IF with its own else, and a short WHILE in
      a short else.
    - Patches for jtothebell (the sandbox holes, the ELSE fix) need the user's yes.
-6. **Known differences** (the widget handoff lists them): OPTIONS in the pause menu, the menu mask on O/X, and
-   two taps within one step.
+7. **Known differences** (the widget handoff lists them): the menu mask on O/X, two taps within one step,
+   CONTROLS without the mouse arrow, and the joystick count.
+8. **Plan decisions for the user:** the native PICO-8 app as a reference beside the web export (the plan names
+   the web export only); licences of the carts outside the repo.
 
 ## Traps we fell into
 

@@ -26,9 +26,9 @@ The files a framed widget needs, from `platform/web/dist/`:
 
 | File | Size | What it is |
 | --- | --- | --- |
-| `side08.single.js` | 890 KB | The runtime with the wasm inside (base64). A sandboxed frame can't fetch the `.wasm`, so use this, not `side08.js` + `side08.wasm`. |
-| `saves.js` | 27 KB | Saves. Must run before `runtime.js`. |
-| `runtime.js` | 42 KB | The official player's page API: `pico8_buttons`, `pico8_gpio`, `pico8_state`, `Module.pico8Reset()`, etc. |
+| `side08.single.js` | 920 KB | The runtime with the wasm inside (base64). A sandboxed frame can't fetch the `.wasm`, so use this, not `side08.js` + `side08.wasm`. |
+| `saves.js` | 28 KB | Saves. Must run before `runtime.js`. |
+| `runtime.js` | 50 KB | The official player's page API: `pico8_buttons`, `pico8_gpio`, `pico8_state`, `Module.pico8Reset()`, etc. |
 | `worklet.js`, `audio.js` | 10 + 32 KB | Sound. Loaded after `runtime.js`. |
 
 The plan says to deliver them as the consoles' are: `public/vendor/side08/`, with the side-08 commit they were
