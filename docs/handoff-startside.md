@@ -181,8 +181,10 @@ its cart was asked for but not loaded: bytes that are not a cart (a corrupt `.p8
 read, base64 that isn't. The message is the one said in `system_messages`.
 - `ready` keeps its meaning: it resolves once the loop runs, so after a failed first cart the player still runs,
   empty, and a later `load()` works. `begin()` no longer returns `ready` itself.
-- `begin(null)` resolves (no cart asked for). A first cart overtaken by a newer `load()` before its bytes loaded
-  resolves too: the newer call says how it went.
+- `begin(null)` resolves (no cart asked for). A first cart overtaken by a newer `load()` resolves too, before its
+  bytes loaded or after they failed, as long as that `load()` came before `begin()` settled (`ebbaaf3`): the newest
+  wins, and that `load()`'s own promise says how it went (true, false, or a rejection). So `begin()` never rejects
+  over a cart your page has since replaced.
 - Later `begin()` calls are `load()`s, as before. Not held (an official export's page): unchanged, said in
   `system_messages`.
 - Proved in Node with a hand-made corrupt PNG (real signature, 160 × 205 header, data cut short), not with your file.

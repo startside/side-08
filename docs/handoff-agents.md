@@ -35,7 +35,8 @@ repository (`~/Dev/widget-camille/agents/camille/research/`), passed on by the u
   - the saves' storage rule.
 
   Their third note (December 5, 2026): held, the first `begin(cart)` now rejects when its cart can't be loaded,
-  while `ready` still resolves (`fc4da91`).
+  while `ready` still resolves (`fc4da91`), unless a newer `load()` was asked for before it settled, whatever that
+  call's outcome: the newest wins (`ebbaaf3`, `5aa4b03`).
 - **The gamepad** (December 5, 2026, `db260e9`) is read as the official web player reads it (its table is in an
   author's own export, `~/Dev/side-08-carts/priority-carts/evidence/first-ten/just-one-boss-commit.json`): face
   buttons 0/3 O and 1/2 X, Select and Start the menu, a stick past 0.3, a pad without the standard mapping by its own
