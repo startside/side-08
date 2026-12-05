@@ -607,6 +607,21 @@ scenario('frame.html ?held=1: the play button stays hidden once clicked; a faile
     await later();
     check(msgs.length === 2 && /^frame: begin: /.test(msgs[1]), `a begin after it (a load()): said by the frame (${msgs[1]})`);
   });
+  // a first cart that is not a cart: said once (by start(), not the frame), and begun (the loop runs)
+  await quiet(async () => {
+    const j = await frameSrcdoc('?cartjs=junk.js&held=1', { 'junk.js': "var _cartname = ['junk.p8'];\nvar _cartdat = [1, 2, 3];\n" });
+    const page = makePage({ scripts: inner(j.srcdoc) });
+    page.fire('win:', 'message', { source: page.context.parent, data: { side08: 'begin' } });
+    for (let i = 0; i < 500 && !page.posted.some((p) => p.side08Saves === 'getAll'); i++) await later();
+    const ask = page.posted.find((p) => p.side08Saves === 'getAll');
+    page.fire('win:', 'message', { source: page.context.parent, data: { side08Saves: 'all', id: ask && ask.id, saves: {} } });
+    await page.rt.ready;
+    await later();
+    page.intervals.forEach((fn) => fn());
+    const st = page.posted.at(-1)?.side08State;
+    const msgs = page.context.pico8_state.system_messages;
+    check(msgs.length === 1 && /not a cart/.test(msgs[0]) && st && st.begun === true, `a first begin of a cart that is not a cart: said once (${JSON.stringify(msgs)}), the bridge says begun (${st && st.begun})`);
+  });
   // an empty _cartdat
   const e = await frameSrcdoc('?cartjs=empty.js&held=1', { 'empty.js': "var _cartname = ['none.p8'];\nvar _cartdat = [];\n" });
   const page = makePage({ scripts: inner(e.srcdoc) });
@@ -1532,8 +1547,7 @@ scenario("held: side08Start 'held' makes nothing, calls no hook, asks no frame u
   const early = await settle(page.rt.load(cart('seedtest.p8')));
   check(early.e && /begin\(/.test(String(early.e)) && made === 0, `load() before begin(): rejects (${early.e})`);
   const r = page.rt.begin(cart('seedtest.p8'));
-  check(r === page.rt.ready, 'begin() returns ready');
-  check((await r) === page.rt && made === 1 && ready, 'ready resolves with side08Runtime once begun; the module made once');
+  check((await r) === page.rt && made === 1 && ready, 'begin() and ready resolve with side08Runtime once begun; the module made once');
   check(calls.slice(0, 2).join() === 'load:load,beforeFirstStep', `hooks: ${calls.slice(0, 2).join()}`);
   page.run(1);
   check(Math.abs(page.rt.steps - 60) <= 1 && page.canvas.puts > 0, `${page.rt.steps} steps in 1 s, drawn`);
@@ -1543,19 +1557,49 @@ scenario("held: side08Start 'held' makes nothing, calls no hook, asks no frame u
   check((await page.rt.begin(cart('inputtest.p8'))) === true && made === 1 && calls.filter((c) => c === 'load:load').length === 2, 'a second begin() is a load(): true, no new module');
 });
 
-scenario('held: begin() of a cart that is not a cart, or of a URL that cannot be read, still resolves (said)', async (check) => {
+// A .p8.png whose PNG is corrupt: the signature, a 160 x 205 IHDR, then an
+// IDAT that says 4,096 bytes and has 10.
+function corruptPng() {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (bytes) => {
+    let c = 0xffffffff;
+    for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const u32 = (n) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+  const ihdr = [...Buffer.from('IHDR'), ...u32(160), ...u32(205), 8, 6, 0, 0, 0];
+  return Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...u32(13), ...ihdr, ...u32(crc(ihdr)), ...u32(4096), ...Buffer.from('IDAT'), 0x78, 0x9c, 1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+scenario('held: begin() of a first cart that is not loaded rejects (said); ready resolves, the loop runs, load() works', async (check) => {
   await quiet(async () => {
-    for (const [what, src, globals] of [
-      ['junk bytes', new TextEncoder().encode('not a cart'), {}],
-      ['a 404 URL', 'missing.p8.png', { fetch: async () => new Response('no', { status: 404 }) }],
+    for (const [what, src, globals, re] of [
+      ['a corrupt .p8.png (160 x 205, truncated)', corruptPng(), {}, /not a cart/],
+      ['junk bytes', new TextEncoder().encode('not a cart'), {}, /not a cart/],
+      ['a 404 URL', 'missing.p8.png', { fetch: async () => new Response('no', { status: 404 }) }, /404/],
+      ['bad base64', { base64: '%%% not base64' }, {}, /base64/],
     ]) {
       const page = makePage({ module: { side08Start: 'held' }, globals });
       const out = await settle(page.rt.begin(src));
       const msgs = page.context.pico8_state.system_messages;
-      check(out.v === page.rt && msgs.length === 1, `${what}: resolves, said (${JSON.stringify(msgs)})`);
-      check((await page.rt.load(cart('seedtest.p8'))) === true, `${what}: load() after it works`);
+      check(out.e && re.test(out.e.message) && msgs.length === 1 && msgs[0] === out.e.message, `${what}: begin() rejects (${out.e && out.e.message}), said (${JSON.stringify(msgs)})`);
+      check((await page.rt.ready) === page.rt && page.context.pico8_state.side08_start_screen === 0, `${what}: ready resolves with rt`);
+      page.run(0.3);
+      check(page.rt.steps === 0, `${what}: running, no cart: no step`);
+      check((await page.rt.load(cart('seedtest.p8'))) === true, `${what}: load() after it: true`);
+      page.run(0.5);
+      check(Math.abs(page.rt.steps - 30) <= 1 && page.canvas.puts > 0, `${what}: then ${page.rt.steps} steps, drawn`);
+      check((await page.rt.begin(cart('inputtest.p8'))) === true && msgs.length === 1, `${what}: a later begin() is a load(): true`);
     }
   });
+  const none = makePage({ module: { side08Start: 'held' } });
+  const out = await settle(none.rt.begin(null));
+  check(out.v === none.rt && none.context.pico8_state.system_messages.length === 0, 'begin(null): resolves, nothing said, runs empty');
+  check((await none.rt.load(cart('seedtest.p8'))) === true, 'begin(null): load() after it: true');
 });
 
 scenario('suspend(): no frame asked, no step, no draw, the cart untouched; resume() drops the time away', async (check) => {
@@ -1739,7 +1783,8 @@ scenario('newest wins: two overlapping load()s, only the newer loads; the older 
   const l = p2.rt.load(cart('seedtest.p8'));
   check((await l) === true, 'load() during begin(): true');
   g2.release('slow.p8', cart('errortest.p8'));
-  check((await ready) === p2.rt && c2.count('load') === 1 && p2.context.pico8_state.system_messages.length === 0, `begin()'s cart, older: not loaded, nothing said (${c2.count('load')} load hook)`);
+  const overtaken = await settle(ready);
+  check(overtaken.v === p2.rt && c2.count('load') === 1 && p2.context.pico8_state.system_messages.length === 0, `begin()'s cart, overtaken: begin() resolves (not rejects), not loaded, nothing said (${c2.count('load')} load hook)`);
 });
 
 scenario('load(src, { signal }): aborted before the bytes load, rejects with an AbortError and loads nothing', async (check) => {

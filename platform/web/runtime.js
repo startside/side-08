@@ -41,7 +41,8 @@
 // later (the shell's file picker uses it). A first cart that fails (not found,
 // not a cart, bad base64, _cartdat not bytes) is said in
 // pico8_state.system_messages and the runtime runs without a cart, ready for
-// load(). The core keeps the bytes for reset.
+// load() (held, begin() rejects with it too). The core keeps the bytes for
+// reset.
 // The newest cart asked for wins: the first cart, begin() and every load()
 // take a number when called (a load() whose signal is already aborted too:
 // it still gives up the older ones pending); one that a newer call overtook
@@ -266,7 +267,7 @@
 //               (set once side08_init() succeeded: never when it fails).
 //     ready     a promise: resolves with rt once the loop runs (or would, when
 //               suspended), with or without a cart (a first cart that fails is
-//               said, not rejected); rejects with the error when the module
+//               said, not rejected: held, begin() rejects for it); rejects with the error when the module
 //               can't be made (no side08.js factory, the factory throws or
 //               rejects: the wasm doesn't compile or instantiate;
 //               side08_init() fails), said in system_messages too (a page
@@ -274,9 +275,17 @@
 //               is no retry: after that, begin() and load() reject with the
 //               same error. Held: pending until begin().
 //     begin(cart)  held: makes the module, loads the cart, calls the
-//               beforeFirstStep hooks, starts the loop; returns ready. Once
-//               begun (and always when not held), begin(cart) is load(cart)
-//               and returns what load() does.
+//               beforeFirstStep hooks, starts the loop; returns a promise
+//               that settles with ready: resolves with rt, or rejects with
+//               ready's error; and rejects with the error when the cart was
+//               asked for but not loaded (the bytes are not a cart, the URL
+//               can't be read, the base64 is not base64), said in
+//               system_messages too, while ready resolves and the loop runs,
+//               ready for load(). begin(null), and a cart overtaken by a
+//               newer load() before its bytes loaded, resolve. A page that
+//               never reads it gets no unhandled rejection. Once begun (and
+//               always when not held), begin(cart) is load(cart) and returns
+//               what load() does.
 //     load(cart, { signal })  resolves to true when the cart loaded, false
 //               when the bytes are not a cart or a newer begin()/load()
 //               overtook it before its bytes loaded (the running cart goes
@@ -1112,8 +1121,9 @@
   }
 
   // cart: a function giving the first cart (it may throw), called once the
-  // module is made; n: its number (a newer load() wins over it).
-  async function start(cart, n) {
+  // module is made; n: its number (a newer load() wins over it); failed: told
+  // the error when that cart was asked for but not loaded (not when overtaken).
+  async function start(cart, n, failed) {
     try {
       await moduleReady;
     } catch (e) {
@@ -1140,6 +1150,7 @@
       if (n === latest) {
         console.error(e);
         say(errText(e)); // overtaken by a load(): not said
+        if (failed) failed(e);
       }
     }
     await domLoaded();
@@ -1163,7 +1174,7 @@
   }
 
   // Makes the module and starts the loop with the first cart.
-  function boot(cart) {
+  function boot(cart, failed) {
     const n = takeNumber();
     moduleReady = makeModule();
     moduleReady.catch(() => {}); // said by start()
@@ -1171,7 +1182,7 @@
       suspendHooked = true; // suspend() came while held: the hooks hear it now
       callHooks('suspend');
     }
-    return start(cart, n);
+    return start(cart, n, failed);
   }
 
   // Held: the first begin(cart) starts everything; later ones are load()s.
@@ -1182,8 +1193,14 @@
     if (begun) return load(cart);
     begun = true;
     callHooks('begin');
-    boot(() => cart).then(settleReady.resolve, settleReady.reject);
-    return rt.ready;
+    let error = null;
+    boot(() => cart, (e) => (error = e)).then(settleReady.resolve, settleReady.reject);
+    const p = rt.ready.then((r) => {
+      if (error) throw error; // the loop runs (ready resolved), the cart didn't load
+      return r;
+    });
+    p.catch(() => {}); // as ready: said in system_messages, no unhandled rejection
+    return p;
   }
 
   if (held) {
@@ -1193,6 +1210,7 @@
   }
   // A page that never reads ready (an official export's) gets no "Uncaught (in
   // promise)": the failure is said in system_messages. A page that reads it
-  // still sees the rejection. begin() returns this same promise.
+  // still sees the rejection. The first begin()'s promise follows it, and
+  // rejects too when its cart was not loaded.
   rt.ready.catch(() => {});
 })();
