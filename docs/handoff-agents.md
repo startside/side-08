@@ -2,7 +2,8 @@
 
 For the next lead and the agents it briefs. Read [`AGENTS.md`](../AGENTS.md) first (roles, how work lands, the rules),
 then the plan ([`plans/wasm-runtime.md`](plans/wasm-runtime.md)). The widget team's handoff is a different document:
-[`handoff-startside.md`](handoff-startside.md) (a draft, not yet given to them).
+[`handoff-startside.md`](handoff-startside.md), on GitHub with the code. Their feedback arrives as notes in their
+repository (`~/Dev/widget-camille/agents/camille/research/`), passed on by the user.
 
 ## Where things stand
 
@@ -32,6 +33,13 @@ then the plan ([`plans/wasm-runtime.md`](plans/wasm-runtime.md)). The widget tea
   - Tab and Escape are never taken;
   - `ready` rejects when the player can't start;
   - the saves' storage rule.
+- **The gamepad** (December 5, 2026, `db260e9`) is read as the official web player reads it (its table is in an
+  author's own export, `~/Dev/side-08-carts/priority-carts/evidence/first-ten/just-one-boss-commit.json`): face
+  buttons 0/3 O and 1/2 X, Select and Start the menu, a stick past 0.3, a pad without the standard mapping by its own
+  table. Only the first pad, as player 0. The widget team asked for another pairing; the cause was their page sending
+  the face buttons as Enter too, and they withdrew it.
+- **The wasm build** (`5e3d67a`) uses the standard exception handling (`try_table`): Chrome 137, Firefox 131,
+  Safari 18.4, Node 24.15 or later. Every object depends on the Makefile, so a flag change rebuilds them all.
 - **`origin` is https://github.com/startside/side-08** (public, a GitHub fork of fake-08), `main` its default
   branch, first pushed December 5, 2026. `upstream` is fake-08, no push. Pushing still needs the user's yes.
 
@@ -77,9 +85,13 @@ cart came from and what its licence evidence is.
    (December 4, 2026). `frame.html`'s ▶ is in the host page, and only a postMessage (no user activation) reaches the
    frame, so its sound may wait for a click inside. Worth checking only to make `frame.html` right for other hosts:
    report the frame's sound state in `side08State`, and try `allow="autoplay"`.
-3. **Firefox and Safari.** The same checks as in the widget handoff's "Browser checks". Only Chrome can be driven
-   here; ask the user for the others.
-4. **Getting the code to the widget team.** That needs a remote and the user's yes to push.
+3. **Firefox and Safari.** The same checks as in the widget handoff's "Browser checks", plus: Firefox's "'try'
+   instruction is deprecated" warning gone since `5e3d67a`, and Safari 18.4 or later starting the wasm. Only Chrome
+   can be driven here; ask the user for the others.
+4. **The gamepad on a real pad.** The user's SNES-style pad gave the right face buttons on `shell.html` (before
+   `db260e9`); Select opening the menu, the thresholds and a pad in a frame (`allow="gamepad"`) are proved only with
+   simulated pads. `test/carts/inputtest.p8` counts O and X on screen; `test/carts/padtest.p8` reports `btn()` on
+   the pins.
 5. **Reference pictures for the 13 new carts** from their itch.io exports, then `tools/report.mjs`. Also:
    - Prism Planet's yellow ball is in another place from the title on, not yet explained;
    - Dank Tomb's walk is kept (`tools/scripts/dank_tomb.txt`) but not compared.
@@ -114,6 +126,8 @@ cart came from and what its licence evidence is.
     gitfile if it breaks git, and never commit the files;
   - after a z8lua change, re-copy it before proving, or the worktree tests the old Lua;
   - a removed worktree's agent can't be resumed: brief a new one with a self-contained brief.
+- **`WOODWORM=~/...` in a make argument isn't expanded by zsh:** the Woodworm cases are skipped (the proof says
+  "Woodworm NOT FOUND", one scenario fewer). Write `$HOME`, or leave the Makefile's default.
 - **The sandbox:** `source ~/emsdk/emsdk_env.sh` may be refused. Set `EMSDK=~/emsdk` and put `~/emsdk` and
   `~/emsdk/upstream/emscripten` on `PATH`.
 - **`frame.html` is an opaque-origin frame.** Its globals can't be read from the page. Use its `side08State`
