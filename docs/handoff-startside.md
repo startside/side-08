@@ -31,6 +31,9 @@ The files a framed widget needs, from `platform/web/dist/`:
 | `runtime.js` | 50 KB | The official player's page API: `pico8_buttons`, `pico8_gpio`, `pico8_state`, `Module.pico8Reset()`, etc. |
 | `worklet.js`, `audio.js` | 10 + 32 KB | Sound. Loaded after `runtime.js`. |
 
+**Browsers:** the wasm uses the standard exception handling (`try_table`, `5e3d67a`, December 5, 2026), so it needs
+Chrome 137, Firefox 131, Safari 18.4 (iOS 18.4) or later; an older browser can't start it, and `ready` rejects.
+
 The plan says to deliver them as the consoles' are: `public/vendor/side08/`, with the side-08 commit they were
 built from and the script that builds them, as `public/vendor/ioq3/` does for Quake III.
 
