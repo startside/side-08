@@ -97,7 +97,7 @@ Your points, answered as `docs/plans/widget-feedback.md` plans them. All landed 
 
 | # | You asked | What side-08 now does | What you can remove |
 | --- | --- | --- | --- |
-| 1 | The host decides when the player starts | `Module.side08Start = 'held'` (set before `runtime.js` runs): the globals, `side08Runtime` and the page API, and nothing else. No wasm compiled or run, no listener, no animation frame, until `side08Runtime.begin(cart)`, which returns `ready`. Once begun, `begin(cart)` is a `load(cart)`. `Module.side08Cart` and `_cartdat` are ignored when held. | `startside-setup.js` |
+| 1 | The host decides when the player starts | `Module.side08Start = 'held'` (set before `runtime.js` runs): the globals, `side08Runtime` and the page API, and nothing else. No wasm compiled or run, no listener, no animation frame, until `side08Runtime.begin(cart)`, which resolves with `ready` once the loop runs, and rejects when that first cart can't be loaded (see your third feedback below). Once begun, `begin(cart)` is a `load(cart)`. `Module.side08Cart` and `_cartdat` are ignored when held. | `startside-setup.js` |
 | 2 | A real stop | `side08Runtime.suspend()` / `resume()`: no animation frame, no step, no drawing (except, once, a change the page made just before: `load()`, `pico8Reset()`, `pico8SetPaused()`); the cart's state kept, not paused, no menu drawn; held buttons released. `pico8_state.side08_suspended` is 1. On resume the time away is dropped, not caught up. Hooks `suspend(rt)` / `resume(rt)`, in pairs. A suspend made while held reaches the hooks at `begin()`. Sound: our `AudioContext` suspended and resumed, nothing pulled while suspended, the sound's own frame loop stopped; a resume the browser refuses is said in `system_messages`, and the sound comes back at the next gesture. Saves: every waiting save written at suspend. | Your own pause-behind-the-cover logic |
 | 3 | Cancel a pending start | The newest `load()`/`begin()` wins. An older call loads nothing and resolves `false`, and a first cart still downloading is aborted at once. `load(cart, { signal })` takes an `AbortSignal`: aborted before the bytes load, it rejects with an `AbortError`. To eject, call `suspend()` and hide the canvas: there is no unload. | Your guard against a stale `ready` |
 | 4 | Carts as base64 | `{ base64: '…' }` is a cart wherever one is taken: `Module.side08Cart`, `begin()`, `load()`. A plain string is still a URL. `frame.html` inlines its cart this way. | Your own base64 decoding |
@@ -170,6 +170,22 @@ A frame that runs side-08 with `allow="gamepad"` reads the pad itself, so it mus
 - Only the first connected pad is read, as player 0. The official player gives players 2 to 8 a pad each.
 - A real pad was tried for the face buttons only. Select and the thresholds are proved with simulated pads in
   `platform/web/test/page-proof.mjs`.
+
+## Your third feedback: a first cart that fails (December 5, 2026)
+
+You found that a first cart with the PNG signature and 160 × 205, but corrupt inside, left `begin()` resolved and
+`side08_start_screen` at 0: a blank screen the widget couldn't tell from a start.
+
+**What changed in side-08 (`fc4da91`, `runtime.js` only):** held, the first `begin(cart)` rejects with the error when
+its cart was asked for but not loaded: bytes that are not a cart (a corrupt `.p8.png` included), a URL that can't be
+read, base64 that isn't. The message is the one said in `system_messages`.
+- `ready` keeps its meaning: it resolves once the loop runs, so after a failed first cart the player still runs,
+  empty, and a later `load()` works. `begin()` no longer returns `ready` itself.
+- `begin(null)` resolves (no cart asked for). A first cart overtaken by a newer `load()` before its bytes loaded
+  resolves too: the newer call says how it went.
+- Later `begin()` calls are `load()`s, as before. Not held (an official export's page): unchanged, said in
+  `system_messages`.
+- Proved in Node with a hand-made corrupt PNG (real signature, 160 × 205 header, data cut short), not with your file.
 
 ## What was proved
 

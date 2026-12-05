@@ -37,7 +37,8 @@ When held:
 - `runtime.js` sets up its globals (`pico8_state`, `pico8_buttons`…), `window.side08Runtime` and the page API,
   and nothing else. No module is made, no wasm is compiled or run, no listener is attached, no loop turns.
 - `side08Runtime.begin(cart)` starts it all with that cart: it makes the module, loads the cart, calls the
-  `beforeFirstStep` hooks, and starts the loop. It returns `rt.ready`.
+  `beforeFirstStep` hooks, and starts the loop. It returned `rt.ready`; since `fc4da91` (December 5, 2026) it resolves
+  with it, and rejects when that first cart can't be loaded while `ready` resolves.
 - `side08Runtime.ready` stays pending until `begin()` is called. (It already never rejects.)
 - A second `begin()` is a `load()` (point 3's rule applies).
 - `Module.side08Cart` and `_cartdat` are ignored when held: the cart comes with `begin()`.
