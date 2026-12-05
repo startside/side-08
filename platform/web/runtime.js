@@ -282,7 +282,10 @@
 //               can't be read, the base64 is not base64), said in
 //               system_messages too, while ready resolves and the loop runs,
 //               ready for load(). begin(null), and a cart overtaken by a
-//               newer load() before its bytes loaded, resolve. A page that
+//               newer load() before its bytes loaded, resolve; so does a
+//               cart that failed when a newer load() was asked for before
+//               begin() settled (the newest wins; the failure is still said
+//               in system_messages). A page that
 //               never reads it gets no unhandled rejection. Once begun (and
 //               always when not held), begin(cart) is load(cart) and returns
 //               what load() does.
@@ -1195,8 +1198,11 @@
     callHooks('begin');
     let error = null;
     boot(() => cart, (e) => (error = e)).then(settleReady.resolve, settleReady.reject);
+    const n = latest; // the first cart's number, taken by boot()
     const p = rt.ready.then((r) => {
-      if (error) throw error; // the loop runs (ready resolved), the cart didn't load
+      // The loop runs (ready resolved), the cart didn't load; a newer cart
+      // asked for since wins: this one, overtaken, says nothing more.
+      if (error && n === latest) throw error;
       return r;
     });
     p.catch(() => {}); // as ready: said in system_messages, no unhandled rejection

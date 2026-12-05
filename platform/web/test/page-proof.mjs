@@ -1602,6 +1602,31 @@ scenario('held: begin() of a first cart that is not loaded rejects (said); ready
   check((await none.rt.load(cart('seedtest.p8'))) === true, 'begin(null): load() after it: true');
 });
 
+scenario('held: the first cart fails, then a load() before begin() settles: the newest wins, begin() resolves', async (check) => {
+  await quiet(async () => {
+    for (const [what, src] of [
+      ['a corrupt .p8.png', corruptPng()],
+      ['junk bytes', new TextEncoder().encode('not a cart')],
+    ]) {
+      let release;
+      const gate = new Promise((r) => (release = r));
+      const page = makePage({ module: { side08Start: 'held' }, hooks: { beforeFirstStep: [() => gate] } });
+      let settled = false;
+      const begun = settle(page.rt.begin(src)).then((o) => ((settled = true), o));
+      const msgs = page.context.pico8_state.system_messages;
+      for (let i = 0; i < 200 && !msgs.length; i++) await later();
+      check(msgs.length === 1 && /not a cart/.test(msgs[0]) && !settled, `${what}: the failure said, begin() not settled yet (${JSON.stringify(msgs)})`);
+      check((await page.rt.load(cart('seedtest.p8'))) === true, `${what}: load() after the failure, before begin() settles: true`);
+      release();
+      const out = await begun;
+      check(out.v === page.rt, `${what}: begin() resolves with rt (${out.e ? 'rejected: ' + out.e.message : 'resolved'})`);
+      page.run(0.5);
+      check(Math.abs(page.rt.steps - 30) <= 1 && page.canvas.puts > 0, `${what}: the loaded cart runs: ${page.rt.steps} steps, drawn`);
+      check(msgs.length === 1, `${what}: the failure said once (${JSON.stringify(msgs)})`);
+    }
+  });
+});
+
 scenario('suspend(): no frame asked, no step, no draw, the cart untouched; resume() drops the time away', async (check) => {
   const { FakeIO, show } = fakeObserverClass();
   const { hooks, calls, count } = countingHooks();
