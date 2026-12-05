@@ -283,10 +283,13 @@
 //               system_messages too, while ready resolves and the loop runs,
 //               ready for load(). begin(null), and a cart overtaken by a
 //               newer load() before its bytes loaded, resolve; so does a
-//               cart that failed when a newer load() was asked for before
-//               begin() settled (the newest wins; the failure is still said
-//               in system_messages). A page that
-//               never reads it gets no unhandled rejection. Once begun (and
+//               cart that failed when a newer load() or begin() was asked
+//               for before begin() settled, whatever that call's outcome
+//               (true, false for bytes that are not a cart, an AbortError
+//               for a signal aborted before or during it): the newest wins,
+//               that call's own promise says how it went, and the failure
+//               is still said in system_messages. A page that never reads
+//               it gets no unhandled rejection. Once begun (and
 //               always when not held), begin(cart) is load(cart) and returns
 //               what load() does.
 //     load(cart, { signal })  resolves to true when the cart loaded, false
@@ -1125,7 +1128,8 @@
 
   // cart: a function giving the first cart (it may throw), called once the
   // module is made; n: its number (a newer load() wins over it); failed: told
-  // the error when that cart was asked for but not loaded (not when overtaken).
+  // the error and n when that cart was asked for but not loaded (not when
+  // overtaken).
   async function start(cart, n, failed) {
     try {
       await moduleReady;
@@ -1153,7 +1157,7 @@
       if (n === latest) {
         console.error(e);
         say(errText(e)); // overtaken by a load(): not said
-        if (failed) failed(e);
+        if (failed) failed(e, n);
       }
     }
     await domLoaded();
@@ -1196,13 +1200,12 @@
     if (begun) return load(cart);
     begun = true;
     callHooks('begin');
-    let error = null;
-    boot(() => cart, (e) => (error = e)).then(settleReady.resolve, settleReady.reject);
-    const n = latest; // the first cart's number, taken by boot()
+    let failure = null; // { e, n }: the error, and the first cart's number
+    boot(() => cart, (e, n) => (failure = { e, n })).then(settleReady.resolve, settleReady.reject);
     const p = rt.ready.then((r) => {
       // The loop runs (ready resolved), the cart didn't load; a newer cart
       // asked for since wins: this one, overtaken, says nothing more.
-      if (error && n === latest) throw error;
+      if (failure && failure.n === latest) throw failure.e;
       return r;
     });
     p.catch(() => {}); // as ready: said in system_messages, no unhandled rejection
@@ -1217,6 +1220,7 @@
   // A page that never reads ready (an official export's) gets no "Uncaught (in
   // promise)": the failure is said in system_messages. A page that reads it
   // still sees the rejection. The first begin()'s promise follows it, and
-  // rejects too when its cart was not loaded.
+  // rejects too when its cart was not loaded, unless a newer load() was asked
+  // for before it settled.
   rt.ready.catch(() => {});
 })();
