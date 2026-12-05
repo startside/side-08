@@ -1044,19 +1044,136 @@ scenario('keys: Enter on a focused button, a key in an INPUT are left alone; blu
 
 scenario('gamepad: the first pad, standard mapping, reaches the cart', async (check) => {
   const page = await startPage({ cart: cart('inputtest.p8') });
-  const btns = (on) => Array.from({ length: 17 }, (_, i) => ({ pressed: on.includes(i) }));
+  const btns = (on) => Array.from({ length: 17 }, (_, i) => ({ pressed: on.includes(i), value: on.includes(i) ? 1 : 0 }));
+  const pad = (on) => ({ connected: true, mapping: 'standard', buttons: btns(on), axes: [0, 0] });
   page.run(0.3);
-  page.pads.push(null, { connected: true, buttons: btns([0]), axes: [0, 0] });
+  page.pads.push(null, pad([0]));
   page.run(0.2);
-  page.pads[1] = { connected: true, buttons: btns([]), axes: [0, 0] };
+  page.pads[1] = pad([]);
   page.run(0.2);
-  page.pads[1] = { connected: true, buttons: btns([1]), axes: [0, 0] };
+  page.pads[1] = pad([1]);
   page.run(0.2);
-  page.pads[1] = { connected: true, buttons: btns([9]), axes: [0, 0] };
+  page.pads[1] = pad([9]);
   page.run(0.2);
   check(page.context.pico8_gpio[0] === 1 && page.context.pico8_gpio[1] === 1, `A = O once, B = X once (pins ${page.context.pico8_gpio[0]} ${page.context.pico8_gpio[1]})`);
   check(page.context.pico8_state.is_paused === 1, 'Start = the menu');
   check(page.context.pico8_gamepads.count === 1, 'pico8_gamepads.count 1');
+});
+
+scenario('gamepad: Select opens the menu on a standard pad, once per press', async (check) => {
+  const page = await startPage({ cart: cart('inputtest.p8') });
+  const st = page.context.pico8_state;
+  const pad = (on) => ({ connected: true, mapping: 'standard', buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: on.includes(i), value: on.includes(i) ? 1 : 0 })), axes: [0, 0] });
+  page.run(0.3);
+  page.pads.push(pad([8]));
+  page.run(0.5);
+  check(st.is_paused === 1, 'Select held half a second: the menu open (toggled once)');
+  page.pads[0] = pad([]);
+  page.run(0.2);
+  check(st.is_paused === 1, 'released: still open');
+  page.pads[0] = pad([8]);
+  page.run(0.5);
+  check(st.is_paused === 0, 'a second press closes it');
+  page.pads[0] = pad([]);
+  page.run(0.2);
+  check(st.is_paused === 0, 'released: still closed');
+});
+
+// padtest.p8: pin 0 btn() now, pin 1 every bit seen since the page wrote 0
+function padSeen(page) {
+  const gpio = page.context.pico8_gpio;
+  return (p) => {
+    page.pads[0] = { connected: true, buttons: [], axes: [0, 0], ...p };
+    gpio[1] = 0;
+    page.run(0.2);
+    const seen = gpio[1];
+    page.pads[0] = { connected: true, mapping: p.mapping, buttons: [], axes: [0, 0] };
+    page.run(0.2);
+    return seen;
+  };
+}
+
+scenario('gamepad: the thresholds (a standard button past 0.5, a stick past 0.3)', async (check) => {
+  const page = await startPage({ cart: cart('padtest.p8') });
+  page.run(0.3);
+  page.pads.push({ connected: true, mapping: 'standard', buttons: [], axes: [0, 0] });
+  const seen = padSeen(page);
+  const value = (k, v) => Array.from({ length: 17 }, (_, i) => ({ pressed: false, value: i === k ? v : 0 }));
+  let s;
+  s = seen({ mapping: 'standard', buttons: value(0, 0.8) });
+  check(s === 0x10, `button 0 at 0.8, not pressed: O (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(1, 0.4) });
+  check(s === 0, `button 1 at 0.4, not pressed: nothing (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(-1, 0), axes: [0.4, 0] });
+  check(s === 0x2, `stick x 0.4: right (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(-1, 0), axes: [0, -0.4] });
+  check(s === 0x4, `stick y -0.4: up (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(-1, 0), axes: [-0.2, 0.2] });
+  check(s === 0, `stick at 0.2: nothing (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(14, 1) });
+  check(s === 0x1, `d-pad left (button 14) at 1: left (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(0, 0.5) });
+  check(s === 0, `button 0 at exactly 0.5, not pressed: nothing (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(-1, 0), axes: [0.3, -0.3] });
+  check(s === 0, `stick at exactly 0.3, -0.3: nothing (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: 'standard', buttons: value(-1, 0), axes: [-0.3, 0.3] });
+  check(s === 0, `stick at exactly -0.3, 0.3: nothing (seen 0x${s.toString(16)})`);
+  const st = page.context.pico8_state;
+  for (const k of [6, 7]) {
+    s = seen({ mapping: 'standard', buttons: value(k, 1).map((b, i) => (i === k ? { pressed: true, value: 1 } : b)) });
+    check(s === 0 && st.is_paused === 0, `standard button ${k} pressed: nothing, the menu closed (seen 0x${s.toString(16)}, paused ${st.is_paused})`);
+  }
+});
+
+scenario('gamepad: a pad missing its axes or its buttons gives nothing', async (check) => {
+  const page = await startPage({ cart: cart('padtest.p8') });
+  const st = page.context.pico8_state;
+  page.run(0.3);
+  page.pads.push({ connected: true, mapping: 'standard', buttons: [], axes: [0, 0] });
+  const seen = padSeen(page);
+  const on = (ks) => Array.from({ length: 17 }, (_, i) => ({ pressed: ks.includes(i), value: ks.includes(i) ? 1 : 0 }));
+  for (const mapping of ['standard', '']) {
+    let s = seen({ mapping, buttons: on([0, 1, 9]), axes: undefined });
+    check(s === 0 && st.is_paused === 0, `${mapping || 'non-standard'}, buttons but no axes: nothing (seen 0x${s.toString(16)}, paused ${st.is_paused})`);
+    s = seen({ mapping, buttons: undefined, axes: [-1, 1] });
+    check(s === 0, `${mapping || 'non-standard'}, axes but no buttons: nothing (seen 0x${s.toString(16)})`);
+  }
+  check(page.context.pico8_gamepads.count === 1, 'still counted: pico8_gamepads.count 1');
+});
+
+scenario('gamepad: a pad without the standard mapping (stick, buttons 0-3, 6-8 the menu)', async (check) => {
+  const page = await startPage({ cart: cart('padtest.p8') });
+  const st = page.context.pico8_state;
+  page.run(0.3);
+  page.pads.push({ connected: true, mapping: '', buttons: [], axes: [0, 0] });
+  const seen = padSeen(page);
+  const on = (k, b = { pressed: true, value: 1 }) => Array.from({ length: 10 }, (_, i) => (i === k ? b : { pressed: false, value: 0 }));
+  const got = [0, 1, 2, 3].map((k) => seen({ mapping: '', buttons: on(k) }));
+  check(got.join() === [0x10, 0x20, 0x20, 0x10].join(), `buttons 0-3: O X X O (seen ${got.map((x) => '0x' + x.toString(16)).join(' ')})`);
+  let s = seen({ mapping: '', buttons: on(0, { pressed: false, value: 0.1 }) });
+  check(s === 0x10, `button 0 at 0.1, not pressed: O (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: '', buttons: on(9) });
+  check(s === 0 && st.is_paused === 0, `button 9 (Start on a standard pad): nothing, no menu (seen 0x${s.toString(16)})`);
+  s = seen({ mapping: '', buttons: on(-1), axes: [-0.4, 0.4] });
+  check(s === 0x9, `stick -0.4, 0.4: left and down (seen 0x${s.toString(16)})`);
+  for (const k of [12, 13, 14, 15]) {
+    const b = Array.from({ length: 17 }, (_, i) => ({ pressed: i === k, value: i === k ? 1 : 0 }));
+    s = seen({ mapping: '', buttons: b });
+    check(s === 0, `button ${k} (the d-pad on a standard pad): nothing (seen 0x${s.toString(16)})`);
+  }
+  for (const k of [6, 7, 8]) {
+    page.pads[0] = { connected: true, mapping: '', buttons: on(k), axes: [0, 0] };
+    page.run(0.2);
+    const open = st.is_paused;
+    page.pads[0] = { connected: true, mapping: '', buttons: on(-1), axes: [0, 0] };
+    page.run(0.2);
+    page.pads[0] = { connected: true, mapping: '', buttons: on(k), axes: [0, 0] };
+    page.run(0.2);
+    const closed = st.is_paused;
+    page.pads[0] = { connected: true, mapping: '', buttons: on(-1), axes: [0, 0] };
+    page.run(0.2);
+    check(open === 1 && closed === 0, `button ${k}: the menu opens, then closes (${open} ${closed})`);
+  }
 });
 
 scenario("load hook: 'load', 'reset', and 'cart' when the core changes carts in a step", async (check) => {

@@ -129,8 +129,11 @@
 //   can always leave the player. While suspended no key is taken. Keys are
 //   released when the window loses focus, the page is hidden or the runtime
 //   is suspended.
-//   Gamepads (the first connected, standard mapping): d-pad or left stick,
-//   A/Y = O, B/X = X, Start = menu.
+//   Gamepads (the first connected), read as the official web player reads
+//   them. Standard mapping: d-pad or left stick (past 0.3), A/Y = O, B/X = X,
+//   Select or Start = menu; a button counts pressed or past 0.5. Any other
+//   mapping: left stick (axes 0/1, past 0.3), buttons 0 and 3 = O, 1 and 2 =
+//   X, 6-8 = menu; a button counts pressed or past 0.
 //
 // --- The loop -------------------------------------------------------------------
 //   requestAnimationFrame drives it; performance.now() decides the steps: 60 a
@@ -659,7 +662,37 @@
     }
   }
 
-  // Standard mapping: buttons 12-15 the d-pad, 0 A, 1 B, 2 X, 3 Y, 9 Start.
+  // As the official web player reads a pad. A pad without axes or buttons
+  // gives nothing. The left stick (axes 0/1) past AXIS on either mapping.
+  // Standard mapping: buttons 12-15 the d-pad, 0 A and 3 Y = O, 1 B and 2 X
+  // = X, 8 Select and 9 Start = menu; a button counts pressed or past
+  // STD_BUTTON. Any other mapping: buttons 0-3 are the reasonably reliable
+  // ones, 0 and 3 = O, 1 and 2 = X; 6-8 as the menu is a guess, for want of
+  // a better one; nothing else is read; a button counts pressed or past 0.
+  const AXIS = 0.3;
+  const STD_BUTTON = 0.5;
+  const STD_BITS = { 0: 0x10, 1: 0x20, 2: 0x20, 3: 0x10, 8: 0x40, 9: 0x40, 12: 0x4, 13: 0x8, 14: 0x1, 15: 0x2 };
+  const OTHER_BITS = { 0: 0x10, 1: 0x20, 2: 0x20, 3: 0x10, 6: 0x40, 7: 0x40, 8: 0x40 };
+  function padBitsOf(p) {
+    const standard = p.mapping === 'standard';
+    const map = standard ? STD_BITS : OTHER_BITS;
+    const least = standard ? STD_BUTTON : 0;
+    const axes = p.axes;
+    const buttons = p.buttons;
+    if (!axes || !buttons) return 0;
+    let bits = 0;
+    const ax = axes[0] || 0;
+    const ay = axes[1] || 0;
+    if (ax < -AXIS) bits |= 0x1;
+    if (ax > AXIS) bits |= 0x2;
+    if (ay < -AXIS) bits |= 0x4;
+    if (ay > AXIS) bits |= 0x8;
+    for (let k = 0; k < buttons.length; k++) {
+      const bt = buttons[k];
+      if (map[k] && bt && (bt.pressed || bt.value > least)) bits |= map[k];
+    }
+    return bits;
+  }
   function pollGamepads() {
     const nav = g.navigator;
     if (!nav || typeof nav.getGamepads !== 'function') return;
@@ -674,16 +707,7 @@
     for (const p of pads) {
       if (!p || p.connected === false) continue;
       if (count++) continue; // player 0: the first pad
-      const b = (k) => !!(p.buttons[k] && p.buttons[k].pressed);
-      const ax = p.axes[0] || 0;
-      const ay = p.axes[1] || 0;
-      if (b(14) || ax < -0.5) bits |= 0x1;
-      if (b(15) || ax > 0.5) bits |= 0x2;
-      if (b(12) || ay < -0.5) bits |= 0x4;
-      if (b(13) || ay > 0.5) bits |= 0x8;
-      if (b(0) || b(3)) bits |= 0x10;
-      if (b(1) || b(2)) bits |= 0x20;
-      if (b(9)) bits |= 0x40;
+      bits = padBitsOf(p);
     }
     g.pico8_gamepads.count = count;
     padBits = bits;
